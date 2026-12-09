@@ -111,7 +111,8 @@ private:
     }
 
     std::optional<std::string> parse_string() {
-        if (position_ >= input_.size() || input_[position_++] != '"') return std::nullopt;
+        if (position_ >= input_.size() || input_[position_] != '"') return std::nullopt;
+        ++position_;
         std::string result;
         while (position_ < input_.size()) {
             unsigned char ch = static_cast<unsigned char>(input_[position_++]);
@@ -188,7 +189,8 @@ private:
                     result.value = std::move(array);
                     return result;
                 }
-                if (position_ >= input_.size() || input_[position_++] != ',') return std::nullopt;
+                if (position_ >= input_.size() || input_[position_] != ',') return std::nullopt;
+                ++position_;
             }
             return std::nullopt;
         }
@@ -206,7 +208,8 @@ private:
                 auto key = parse_string();
                 if (!key) return std::nullopt;
                 skip_space();
-                if (position_ >= input_.size() || input_[position_++] != ':') return std::nullopt;
+                if (position_ >= input_.size() || input_[position_] != ':') return std::nullopt;
+                ++position_;
                 auto value = parse_value(depth + 1);
                 if (!value || !object.emplace(std::move(*key), std::move(*value)).second)
                     return std::nullopt;
@@ -217,7 +220,8 @@ private:
                     result.value = std::move(object);
                     return result;
                 }
-                if (position_ >= input_.size() || input_[position_++] != ',') return std::nullopt;
+                if (position_ >= input_.size() || input_[position_] != ',') return std::nullopt;
+                ++position_;
                 skip_space();
             }
             return std::nullopt;

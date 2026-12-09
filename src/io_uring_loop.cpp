@@ -21,7 +21,7 @@ IoUringLoop::IoUringLoop(uint32_t queue_depth, uint32_t flags) {
         delete ring_;
         ring_ = nullptr;
         throw std::runtime_error(
-            std::string("io_uring_queue_init failed: ") + strerror(-ret));
+            std::string("io_uring_queue_init failed: ") + js::safe_strerror(-ret));
     }
 
     LOG_INFO("io_uring initialized: queue_depth=" + std::to_string(queue_depth) +
@@ -443,7 +443,7 @@ void IoUringLoop::run() {
         if (ret == -ETIME) continue;
         if (ret < 0) {
             if (ret == -EINTR) continue;
-            LOG_ERROR("io_uring_wait_cqe error: " + std::string(strerror(-ret)));
+            LOG_ERROR("io_uring_wait_cqe error: " + js::safe_strerror(-ret));
             break;
         }
 

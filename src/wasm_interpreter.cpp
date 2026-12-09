@@ -151,7 +151,6 @@ bool read_limits(Reader& reader, uint32_t& minimum, uint32_t& maximum, bool& has
 bool skip_instruction_immediate(Reader& reader, uint8_t opcode) {
     uint32_t ignored = 0;
     int64_t signed_ignored = 0;
-    std::string ignored_string;
     switch (opcode) {
         case 0x02: case 0x03: case 0x04: {
             uint8_t block_type = 0;
@@ -172,15 +171,15 @@ bool skip_instruction_immediate(Reader& reader, uint8_t opcode) {
             }
             return true;
         }
-        case 0x11:
-            return reader.u32(ignored) && reader.u32(ignored);
+        case 0x11: // call_indirect (typeidx, tableidx)
         case 0x28: case 0x29: case 0x2a: case 0x2b:
         case 0x2c: case 0x2d: case 0x2e: case 0x2f:
         case 0x30: case 0x31: case 0x32: case 0x33:
         case 0x34: case 0x35:
         case 0x36: case 0x37: case 0x38: case 0x39:
         case 0x3a: case 0x3b: case 0x3c: case 0x3d: case 0x3e:
-            return reader.u32(ignored) && reader.u32(ignored);
+            if (!reader.u32(ignored)) return false;
+            return reader.u32(ignored);
         case 0x41: case 0x42:
             return reader.s64(signed_ignored, opcode == 0x41 ? 5 : 10);
         case 0x43: {
@@ -364,7 +363,7 @@ struct WasmInterpreter::Impl {
                             fail("type section exceeds the value count limit");
                             return false;
                         }
-                        for (uint32_t j = 0; j < n; ++j) {
+                        if (n == 1) {
                             ValueType value_type;
                             if (!read_value_type(section, value_type)) {
                                 fail("unsupported result type");
@@ -521,7 +520,7 @@ struct WasmInterpreter::Impl {
                             return false;
                         }
                         std::copy(data.begin(), data.end(),
-                                  memory.begin() + static_cast<size_t>(offset));
+                                  memory.begin() + static_cast<decltype(memory)::difference_type>(offset));
                     }
                     break;
                 default:
@@ -1148,7 +1147,7 @@ std::optional<Value> WasmInterpreter::Impl::execute(
                         ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(value)))
                         : value;
                     if (!push(Value::i64(result))) return std::nullopt;
-                } else if (opcode == 0x34 || opcode == 0x35) {
+                } else { // 0x34 or 0x35
                     uint32_t value = static_cast<uint32_t>(raw);
                     uint64_t result = opcode == 0x34
                         ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(value)))
@@ -1201,11 +1200,11 @@ std::optional<Value> WasmInterpreter::Impl::execute(
                 }
                 uint32_t old_pages = static_cast<uint32_t>(memory.size() / WASM_PAGE_SIZE);
                 uint32_t grow_pages = a.as_i32();
-                if (grow_pages > memory_max_pages - old_pages) {
+                if (old_pages > memory_max_pages || grow_pages > memory_max_pages - old_pages) {
                     if (!push(Value::i32(UINT32_MAX))) return std::nullopt;
                 } else {
                     try {
-                        memory.resize(static_cast<size_t>(old_pages + grow_pages) * WASM_PAGE_SIZE);
+                        memory.resize((static_cast<size_t>(old_pages) + grow_pages) * WASM_PAGE_SIZE);
                         if (!push(Value::i32(old_pages))) return std::nullopt;
                     } catch (const std::bad_alloc&) {
                         if (!push(Value::i32(UINT32_MAX))) return std::nullopt;
@@ -1269,6 +1268,7 @@ std::optional<Value> WasmInterpreter::Impl::execute(
                         case 0x4d: result = a.as_i32() <= b.as_i32(); break;
                         case 0x4e: result = static_cast<int32_t>(a.as_i32()) >= static_cast<int32_t>(b.as_i32()); break;
                         case 0x4f: result = a.as_i32() >= b.as_i32(); break;
+                        default: fail("unexpected i32 comparison opcode"); return std::nullopt;
                     }
                 }
                 if (!push(Value::i32(result ? 1u : 0u))) return std::nullopt;
@@ -1294,6 +1294,7 @@ std::optional<Value> WasmInterpreter::Impl::execute(
                         case 0x58: result = a.as_i64() <= b.as_i64(); break;
                         case 0x59: result = static_cast<int64_t>(a.as_i64()) >= static_cast<int64_t>(b.as_i64()); break;
                         case 0x5a: result = a.as_i64() >= b.as_i64(); break;
+                        default: fail("unexpected i64 comparison opcode"); return std::nullopt;
                     }
                 }
                 if (!push(Value::i32(result ? 1u : 0u))) return std::nullopt;
@@ -1346,6 +1347,7 @@ std::optional<Value> WasmInterpreter::Impl::execute(
                     case 0x76: result = x >> (y & 31); break;
                     case 0x77: result = std::rotl(x, static_cast<int>(y & 31)); break;
                     case 0x78: result = std::rotr(x, static_cast<int>(y & 31)); break;
+                    default: fail("unexpected i32 arithmetic opcode"); return std::nullopt;
                 }
                 if (!push(Value::i32(result))) return std::nullopt;
                 break;
@@ -1397,6 +1399,7 @@ std::optional<Value> WasmInterpreter::Impl::execute(
                     case 0x88: result = x >> (y & 63); break;
                     case 0x89: result = std::rotl(x, static_cast<int>(y & 63)); break;
                     case 0x8a: result = std::rotr(x, static_cast<int>(y & 63)); break;
+                    default: fail("unexpected i64 arithmetic opcode"); return std::nullopt;
                 }
                 if (!push(Value::i64(result))) return std::nullopt;
                 break;

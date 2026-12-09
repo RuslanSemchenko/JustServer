@@ -65,7 +65,7 @@ public:
     explicit TcpStream(int socket_fd, std::string peer_addr = "")
         : fd_(socket_fd), peer_addr_(std::move(peer_addr)) {}
 
-    ~TcpStream() override { close(); }
+    ~TcpStream() override { TcpStream::close(); }
 
     // Non-copyable
     TcpStream(const TcpStream&) = delete;
@@ -99,7 +99,7 @@ public:
     TlsStream(void* ssl_handle, int socket_fd, std::string peer_addr = "")
         : ssl_(ssl_handle), fd_(socket_fd), peer_addr_(std::move(peer_addr)) {}
 
-    ~TlsStream() override { close(); }
+    ~TlsStream() override { TlsStream::close(); }
 
     TlsStream(const TlsStream&) = delete;
     TlsStream& operator=(const TlsStream&) = delete;

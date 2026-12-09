@@ -152,7 +152,7 @@ PluginResult PluginManager::execute_hook(PluginHook hook, HttpRequest& req, Http
                       (result.error.empty() ? "hook execution failed" : result.error));
             break;
         }
-        if (ret && *ret != 0) {
+        if (*ret != 0) {
             // Plugin returned non-zero = stop processing
             result.continue_processing = false;
             break;

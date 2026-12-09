@@ -133,7 +133,7 @@ bool wait_fd(int fd, short events, std::chrono::milliseconds timeout,
             return false;
         }
         if (errno == EINTR) continue;
-        error = "poll failed: " + std::string(std::strerror(errno));
+        error = "poll failed: " + js::safe_strerror(errno);
         return false;
     }
 }
@@ -282,9 +282,13 @@ std::optional<ParsedResponseHead> parse_response_head(std::string_view raw,
                                              std::string(value));
         auto name = lower(line.substr(0, colon));
         if (name == "content-length") {
+            if (value.empty()) {
+                error = "invalid or conflicting Content-Length";
+                return std::nullopt;
+            }
             size_t length = 0;
             auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), length);
-            if (value.empty() || ec != std::errc{} || end != value.data() + value.size() ||
+            if (ec != std::errc{} || end != value.data() + value.size() ||
                 (parsed.content_length && *parsed.content_length != length)) {
                 error = "invalid or conflicting Content-Length";
                 return std::nullopt;
@@ -511,19 +515,19 @@ std::optional<HttpClientResponse> HttpClient::request(std::string_view method,
     for (addrinfo* address = addresses; address; address = address->ai_next) {
         int fd = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
         if (fd < 0) {
-            connect_error = "socket failed: " + std::string(std::strerror(errno));
+            connect_error = "socket failed: " + js::safe_strerror(errno);
             continue;
         }
         int flags = fcntl(fd, F_GETFL, 0);
         if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-            connect_error = "failed to set nonblocking mode: " + std::string(std::strerror(errno));
+            connect_error = "failed to set nonblocking mode: " + js::safe_strerror(errno);
             close(fd);
             continue;
         }
         connection = std::make_unique<Connection>(fd);
         int result = connect(fd, address->ai_addr, address->ai_addrlen);
         if (result != 0 && errno != EINPROGRESS) {
-            connect_error = "connect failed: " + std::string(std::strerror(errno));
+            connect_error = "connect failed: " + js::safe_strerror(errno);
             connection.reset();
             continue;
         }
@@ -537,7 +541,7 @@ std::optional<HttpClientResponse> HttpClient::request(std::string_view method,
             if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &error_len) != 0 ||
                 socket_error != 0) {
                 connect_error = "connect failed: " +
-                    std::string(std::strerror(socket_error != 0 ? socket_error : errno));
+                    js::safe_strerror(socket_error != 0 ? socket_error : errno);
                 connection.reset();
                 continue;
             }
@@ -610,20 +614,21 @@ std::optional<HttpClientResponse> HttpClient::request(std::string_view method,
     request_stream << method << ' ' << parsed_url->target << " HTTP/1.1\r\n"
                    << "Host: " << parsed_url->host_header() << "\r\n"
                    << "Connection: close\r\n";
-    if (!options_.user_agent.empty()) request_stream << "User-Agent: " << options_.user_agent << "\r\n";
     bool has_accept = false;
+    bool has_user_agent = false;
     for (const auto& [name, value] : headers) {
         auto normalized = lower(name);
         if (normalized == "host" || normalized == "connection" ||
             normalized == "content-length") continue;
         if (normalized == "user-agent") {
-            request_stream << name << ": " << value << "\r\n";
+            has_user_agent = true;
         } else if (normalized == "accept") {
             has_accept = true;
-            request_stream << name << ": " << value << "\r\n";
-        } else {
-            request_stream << name << ": " << value << "\r\n";
         }
+        request_stream << name << ": " << value << "\r\n";
+    }
+    if (!has_user_agent && !options_.user_agent.empty()) {
+        request_stream << "User-Agent: " << options_.user_agent << "\r\n";
     }
     if (!has_accept) request_stream << "Accept: */*\r\n";
     if (!body.empty() || lower(method) == "post" || lower(method) == "put" ||
@@ -668,7 +673,7 @@ std::optional<HttpClientResponse> HttpClient::request(std::string_view method,
                     return std::nullopt;
                 }
             } else {
-                set_error("socket write failed: " + std::string(std::strerror(errno)));
+                set_error("socket write failed: " + js::safe_strerror(errno));
                 return std::nullopt;
             }
         }
@@ -724,7 +729,7 @@ std::optional<HttpClientResponse> HttpClient::request(std::string_view method,
                 }
                 continue;
             } else {
-                set_error("socket read failed: " + std::string(std::strerror(errno)));
+                set_error("socket read failed: " + js::safe_strerror(errno));
                 return std::nullopt;
             }
         }

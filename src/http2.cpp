@@ -296,7 +296,7 @@ struct HuffmanTrieNode {
             const auto& entry = HUFFMAN_TABLE[static_cast<size_t>(sym)];
             uint16_t cur = 0;
             for (int bit = static_cast<int>(entry.bits) - 1; bit >= 0; --bit) {
-                int b = (entry.code >> bit) & 1;
+                uint32_t b = (entry.code >> bit) & 1U;
                 if (nodes[cur].children[b] == 0) {
                     nodes[cur].children[b] = static_cast<uint16_t>(nodes.size());
                     nodes.push_back({-1, {0, 0}});
@@ -337,8 +337,8 @@ struct HuffLongCode {
 };
 
 struct HuffmanLookup {
-    HuffLookupEntry fast_table[HUFF_LOOKUP_SIZE];
-    HuffLongCode long_codes[160]; // Codes > 10 bits (upper bound ~140 entries)
+    HuffLookupEntry fast_table[HUFF_LOOKUP_SIZE]{};
+    HuffLongCode long_codes[160]{}; // Codes > 10 bits (upper bound ~140 entries)
     size_t long_code_count = 0;
 
     HuffmanLookup() {
@@ -675,7 +675,7 @@ HPACKDecoder::decode(std::span<const uint8_t> data) {
 
         } else {
             // Literal Header Field without Indexing / Never Indexed
-            uint8_t prefix = (byte & 0x10) ? 4 : 4;
+            constexpr uint8_t prefix = 4;
             auto index = decode_integer(data, prefix);
             if (!index) return std::nullopt;
 

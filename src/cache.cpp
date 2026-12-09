@@ -170,7 +170,6 @@ bool HttpCache::is_cacheable(const HttpRequest& req, const HttpResponse& resp) {
 
     // Don't cache error responses (except 301, 404)
     if (resp.status_code >= 400 && resp.status_code != 404) return false;
-    if (resp.status_code >= 500) return false;
 
     // Check Cache-Control
     auto cc_it = resp.headers.find("Cache-Control");

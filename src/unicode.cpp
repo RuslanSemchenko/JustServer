@@ -82,8 +82,7 @@ bool Unicode::is_dangerous_codepoint(uint32_t codepoint) {
     // Zero-width characters (used to bypass filters)
     if (codepoint == 0x200B || // Zero Width Space
         codepoint == 0x200C || // Zero Width Non-Joiner
-        codepoint == 0x200D || // Zero Width Joiner
-        codepoint == 0xFEFF) { // Zero Width No-Break Space
+        codepoint == 0x200D) { // Zero Width Joiner
         return true;
     }
 

@@ -11,7 +11,7 @@ namespace js {
 
 // ===== WsHandshake =====
 
-static const std::string WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+static constexpr std::string_view WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 bool WsHandshake::is_upgrade_request(const HttpRequest& req) {
     // RFC 6455 Section 4.2.1: Opening Handshake requirements
@@ -263,7 +263,8 @@ std::string WsConnection::handle_frame(const WsFrame& frame) {
 
 void WsConnection::unmask(std::string& data, const uint8_t mask[4]) {
     for (size_t i = 0; i < data.size(); ++i) {
-        data[i] ^= static_cast<char>(mask[i % 4]);
+        const auto unmasked = static_cast<uint8_t>(data[i]) ^ mask[i % 4];
+        data[i] = static_cast<char>(unmasked);
     }
 }
 

@@ -101,7 +101,7 @@ done:
     SSL_shutdown(ssl);
     SSL_free(ssl);
     close(client_fd);
-    ddos_->release_connection(client_ip);
+    if (ddos_) ddos_->release_connection(client_ip);
     Metrics::instance().record_disconnection();
     Metrics::instance().record_worker_idle();
 }
@@ -189,7 +189,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
         if (!ssl) {
             LOG_WARN("TLS handshake failed for " + client_ip);
             close(client_fd);
-            ddos_->release_connection(client_ip);
+            if (ddos_) ddos_->release_connection(client_ip);
             Metrics::instance().record_disconnection();
             Metrics::instance().record_worker_idle();
             return;
@@ -233,7 +233,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
             send_response_plain(client_fd, resp);
         }
         close(client_fd);
-        ddos_->release_connection(client_ip);
+        if (ddos_) ddos_->release_connection(client_ip);
 
         auto elapsed = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start_time).count();
@@ -262,7 +262,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
             std::chrono::steady_clock::now() - start_time).count();
         Metrics::instance().record_request(403, elapsed);
         close(client_fd);
-        ddos_->release_connection(client_ip);
+        if (ddos_) ddos_->release_connection(client_ip);
         Metrics::instance().record_disconnection();
         Metrics::instance().record_worker_idle();
         return;
@@ -287,7 +287,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
 
             if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
             close(client_fd);
-            ddos_->release_connection(client_ip);
+            if (ddos_) ddos_->release_connection(client_ip);
             Metrics::instance().record_disconnection();
             Metrics::instance().record_worker_idle();
             return;
@@ -312,7 +312,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
         Metrics::instance().record_request(429, elapsed);
 
         close(client_fd);
-        ddos_->release_connection(client_ip);
+        if (ddos_) ddos_->release_connection(client_ip);
         Metrics::instance().record_disconnection();
         Metrics::instance().record_worker_idle();
         return;
@@ -343,7 +343,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
                 std::chrono::steady_clock::now() - start_time).count();
             Metrics::instance().record_request(plugin_response.status_code, elapsed);
             close(client_fd);
-            ddos_->release_connection(client_ip);
+            if (ddos_) ddos_->release_connection(client_ip);
             Metrics::instance().record_disconnection();
             Metrics::instance().record_worker_idle();
             return;
@@ -366,7 +366,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
             LOG_INFO(client_ip + " " + req.method_str + " " + req.uri + " -> 200 (sendfile)");
             Metrics::instance().record_request(200, elapsed);
             close(client_fd);
-            ddos_->release_connection(client_ip);
+            if (ddos_) ddos_->release_connection(client_ip);
             Metrics::instance().record_disconnection();
             Metrics::instance().record_worker_idle();
             return;
@@ -404,7 +404,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
     }
 
     close(client_fd);
-    ddos_->release_connection(client_ip);
+    if (ddos_) ddos_->release_connection(client_ip);
     Metrics::instance().record_disconnection();
     Metrics::instance().record_worker_idle();
 }
@@ -680,7 +680,7 @@ void Worker::handle_websocket(SSL* ssl, int client_fd, const std::string& client
 ws_done:
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
     close(client_fd);
-    ddos_->release_connection(client_ip);
+    if (ddos_) ddos_->release_connection(client_ip);
     Metrics::instance().record_disconnection();
     Metrics::instance().record_worker_idle();
 }

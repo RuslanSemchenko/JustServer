@@ -814,7 +814,7 @@ bool QuicDispatcher::init() {
 
     udp_fd_ = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
     if (udp_fd_ < 0) {
-        LOG_ERROR("HTTP/3: Failed to create UDP socket: " + std::string(strerror(errno)));
+        LOG_ERROR("HTTP/3: Failed to create UDP socket: " + js::safe_strerror(errno));
         gnutls_certificate_free_credentials(tls_credentials_);
         tls_credentials_ = nullptr;
         return false;
@@ -843,7 +843,7 @@ bool QuicDispatcher::init() {
     }
 
     if (bind(udp_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
-        LOG_ERROR("HTTP/3: Failed to bind UDP: " + std::string(strerror(errno)));
+        LOG_ERROR("HTTP/3: Failed to bind UDP: " + js::safe_strerror(errno));
         close(udp_fd_);
         udp_fd_ = -1;
         gnutls_certificate_free_credentials(tls_credentials_);
@@ -908,7 +908,7 @@ int QuicDispatcher::process_packets() {
     sockaddr_storage local_addr{};
     socklen_t local_len = sizeof(local_addr);
     if (getsockname(udp_fd_, reinterpret_cast<sockaddr*>(&local_addr), &local_len) < 0) {
-        LOG_ERROR("HTTP/3: getsockname failed: " + std::string(strerror(errno)));
+        LOG_ERROR("HTTP/3: getsockname failed: " + js::safe_strerror(errno));
         return 0;
     }
 
@@ -919,7 +919,7 @@ int QuicDispatcher::process_packets() {
 
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            LOG_WARN("HTTP/3: recvfrom error: " + std::string(strerror(errno)));
+            LOG_WARN("HTTP/3: recvfrom error: " + js::safe_strerror(errno));
             break;
         }
 
@@ -930,13 +930,15 @@ int QuicDispatcher::process_packets() {
         char ip_buf[INET6_ADDRSTRLEN]{};
         std::string peer_ip = "unknown";
         if (peer_addr.ss_family == AF_INET) {
-            const auto* address = reinterpret_cast<const sockaddr_in*>(&peer_addr);
-            if (inet_ntop(AF_INET, &address->sin_addr, ip_buf, sizeof(ip_buf))) {
+            sockaddr_in address{};
+            std::memcpy(&address, &peer_addr, sizeof(address));
+            if (inet_ntop(AF_INET, &address.sin_addr, ip_buf, sizeof(ip_buf))) {
                 peer_ip = ip_buf;
             }
         } else if (peer_addr.ss_family == AF_INET6) {
-            const auto* address = reinterpret_cast<const sockaddr_in6*>(&peer_addr);
-            if (inet_ntop(AF_INET6, &address->sin6_addr, ip_buf, sizeof(ip_buf))) {
+            sockaddr_in6 address{};
+            std::memcpy(&address, &peer_addr, sizeof(address));
+            if (inet_ntop(AF_INET6, &address.sin6_addr, ip_buf, sizeof(ip_buf))) {
                 peer_ip = ip_buf;
             }
         }
@@ -977,7 +979,7 @@ int QuicDispatcher::process_packets() {
                                reply.address_length);
             if (sent < 0 || static_cast<size_t>(sent) != reply.data.size()) {
                 LOG_WARN("HTTP/3: failed to send QUIC reply: " +
-                         std::string(strerror(errno)));
+                         js::safe_strerror(errno));
             } else {
                 ++total_packets_tx_;
             }
@@ -1003,7 +1005,7 @@ int QuicDispatcher::flush_output() {
                                packet.address_length);
             if (sent < 0 || static_cast<size_t>(sent) != packet.data.size()) {
                 LOG_WARN("HTTP/3: failed to send timer packet: " +
-                         std::string(strerror(errno)));
+                         js::safe_strerror(errno));
             } else {
                 ++total_packets_tx_;
                 ++count;

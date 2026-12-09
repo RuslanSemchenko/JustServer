@@ -89,7 +89,6 @@ TEST(http_parser_chunked_encoding) {
 
 TEST(http_parser_null_byte_in_request_line) {
     HttpParser parser;
-    std::string raw = "GET /index\0.html HTTP/1.1\r\nHost: example.com\r\n\r\n";
     // Manually construct with null byte
     std::string real_raw = "GET /index";
     real_raw += '\0';
@@ -134,7 +133,7 @@ TEST(http_parser_incremental_feed) {
 TEST(http_parser_reset) {
     HttpParser parser;
     std::string raw = "GET / HTTP/1.1\r\nHost: a.com\r\n\r\n";
-    parser.feed(std::span<const char>(raw.data(), raw.size()));
+    ASSERT_EQ(parser.feed(std::span<const char>(raw.data(), raw.size())), HttpParser::State::COMPLETE);
     parser.reset();
 
     std::string raw2 = "POST /api HTTP/1.1\r\nHost: b.com\r\nContent-Length: 3\r\n\r\nfoo";

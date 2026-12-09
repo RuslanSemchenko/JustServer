@@ -128,6 +128,7 @@ TEST(h2_connection_invalid_preface) {
 
     std::string garbage = "NOT A VALID PREFACE DATA HERE!!";
     auto output = conn.process_input(std::span<const char>(garbage.data(), garbage.size()));
+    ASSERT_FALSE(output.empty());
     ASSERT_FALSE(conn.is_alive());
     ASSERT_FALSE(request_called);
     return true;
@@ -169,6 +170,7 @@ TEST(h2_frame_ping) {
     data.append(settings, 9);
 
     auto output = conn.process_input(std::span<const char>(data.data(), data.size()));
+    ASSERT_TRUE(output.size() > 9);
     ASSERT_TRUE(conn.is_alive());
 
     // Now send a PING frame
@@ -395,7 +397,10 @@ TEST(h2_protocol_errors) {
         auto block = request_headers_block(enc, "GET", "/");
         auto out = feed(conn, handshake_bytes() + make_frame(0x1, 0x0, 1, block) +
                         make_frame(0x6, 0, 0, std::string(8, '\0')));
+        auto frames = parse_frames(out);
         ASSERT_FALSE(conn.is_alive());
+        ASSERT_FALSE(frames.empty());
+        ASSERT_EQ(frames.back().type, 0x7);
     }
     // Missing :path -> stream reset, connection survives
     {

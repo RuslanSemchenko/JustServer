@@ -145,7 +145,7 @@ TEST(ws_binary_message) {
         received_msg = std::string(data);
     });
 
-    std::string binary_data = "\x00\x01\x02\x03\xFF";
+    std::string binary_data("\x00\x01\x02\x03\xFF", 5);
     auto frame = build_client_frame(WsOpcode::BINARY, binary_data);
     ws.process_input(std::span<const char>(frame.data(), frame.size()));
 

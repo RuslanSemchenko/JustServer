@@ -251,7 +251,7 @@ void Server::reload_config() {
 bool Server::setup_listener() {
     listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd_ < 0) {
-        LOG_ERROR("Failed to create socket: " + std::string(strerror(errno)));
+        LOG_ERROR("Failed to create socket: " + js::safe_strerror(errno));
         return false;
     }
 
@@ -271,12 +271,12 @@ bool Server::setup_listener() {
     }
 
     if (bind(listen_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
-        LOG_ERROR("Failed to bind: " + std::string(strerror(errno)));
+        LOG_ERROR("Failed to bind: " + js::safe_strerror(errno));
         return false;
     }
 
     if (listen(listen_fd_, config_.backlog) < 0) {
-        LOG_ERROR("Failed to listen: " + std::string(strerror(errno)));
+        LOG_ERROR("Failed to listen: " + js::safe_strerror(errno));
         return false;
     }
 
@@ -286,7 +286,7 @@ bool Server::setup_listener() {
     // Setup epoll
     epoll_fd_ = epoll_create1(0);
     if (epoll_fd_ < 0) {
-        LOG_ERROR("Failed to create epoll: " + std::string(strerror(errno)));
+        LOG_ERROR("Failed to create epoll: " + js::safe_strerror(errno));
         return false;
     }
 
@@ -295,7 +295,7 @@ bool Server::setup_listener() {
     ev.events = EPOLLIN | EPOLLET;
     ev.data.fd = listen_fd_;
     if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, listen_fd_, &ev) < 0) {
-        LOG_ERROR("Failed to add listener to epoll: " + std::string(strerror(errno)));
+        LOG_ERROR("Failed to add listener to epoll: " + js::safe_strerror(errno));
         return false;
     }
 
@@ -305,7 +305,7 @@ bool Server::setup_listener() {
         ev.data.fd = http3_dispatcher_->socket_fd();
         if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, http3_dispatcher_->socket_fd(), &ev) < 0) {
             LOG_ERROR("Failed to add HTTP/3 UDP socket to epoll: " +
-                      std::string(strerror(errno)));
+                      js::safe_strerror(errno));
             return false;
         }
     }
@@ -316,7 +316,7 @@ bool Server::setup_listener() {
 bool Server::setup_acme_challenge_listener() {
     acme_listener_fd_ = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (acme_listener_fd_ < 0) {
-        LOG_ERROR("ACME: failed to create challenge listener: " + std::string(strerror(errno)));
+        LOG_ERROR("ACME: failed to create challenge listener: " + js::safe_strerror(errno));
         return false;
     }
     int reuse = 1;
@@ -329,11 +329,11 @@ bool Server::setup_acme_challenge_listener() {
         return false;
     }
     if (bind(acme_listener_fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
-        LOG_ERROR("ACME: failed to bind TCP port 80: " + std::string(strerror(errno)));
+        LOG_ERROR("ACME: failed to bind TCP port 80: " + js::safe_strerror(errno));
         return false;
     }
     if (listen(acme_listener_fd_, config_.backlog) < 0) {
-        LOG_ERROR("ACME: failed to listen on TCP port 80: " + std::string(strerror(errno)));
+        LOG_ERROR("ACME: failed to listen on TCP port 80: " + js::safe_strerror(errno));
         return false;
     }
     LOG_INFO("ACME: HTTP-01 challenge listener is active on TCP port 80");
@@ -419,7 +419,7 @@ bool Server::apply_security() {
             if (setrlimit(RLIMIT_AS, &rl) == 0) {
                 LOG_INFO("RLIMIT_AS set to " + std::to_string(config_.max_memory_bytes / (1024*1024)) + " MB");
             } else {
-                LOG_WARN("Failed to set RLIMIT_AS: " + std::string(strerror(errno)));
+                LOG_WARN("Failed to set RLIMIT_AS: " + js::safe_strerror(errno));
             }
         }
 
@@ -430,7 +430,7 @@ bool Server::apply_security() {
             if (setrlimit(RLIMIT_NOFILE, &rl) == 0) {
                 LOG_INFO("RLIMIT_NOFILE set to " + std::to_string(config_.max_open_files));
             } else {
-                LOG_WARN("Failed to set RLIMIT_NOFILE: " + std::string(strerror(errno)));
+                LOG_WARN("Failed to set RLIMIT_NOFILE: " + js::safe_strerror(errno));
             }
         }
     }
@@ -446,7 +446,7 @@ bool Server::apply_security() {
                 chown(path.c_str(), owner, group) != 0) {
                 LOG_ERROR("ACME: cannot prepare storage ownership for privilege drop: " +
                           path.string() + (ec ? ": " + ec.message()
-                                              : ": " + std::string(strerror(errno))));
+                                              : ": " + js::safe_strerror(errno)));
                 return false;
             }
             return true;
@@ -472,11 +472,11 @@ bool Server::apply_security() {
     // working directory stays outside the jail (classic chroot escape).
     if (config_.chroot_enabled) {
         if (chroot(config_.document_root.c_str()) != 0) {
-            LOG_ERROR("Failed to chroot (requires root): " + std::string(strerror(errno)));
+            LOG_ERROR("Failed to chroot (requires root): " + js::safe_strerror(errno));
             return false;
         }
         if (chdir("/") != 0) {
-            LOG_ERROR("chdir(\"/\") after chroot failed: " + std::string(strerror(errno)));
+            LOG_ERROR("chdir(\"/\") after chroot failed: " + js::safe_strerror(errno));
             return false;
         }
         LOG_INFO("Chroot to: " + config_.document_root.string());
@@ -490,14 +490,14 @@ bool Server::apply_security() {
         gid_t gid = static_cast<gid_t>(config_.drop_gid);
         if (setgroups(0, nullptr) != 0) {
             if (geteuid() == 0) {
-                LOG_ERROR("Failed to clear supplementary groups: " + std::string(strerror(errno)));
+                LOG_ERROR("Failed to clear supplementary groups: " + js::safe_strerror(errno));
                 return false;
             }
             // Not root: clearing groups is not permitted (EPERM), keep going.
-            LOG_WARN("Cannot clear supplementary groups (not root): " + std::string(strerror(errno)));
+            LOG_WARN("Cannot clear supplementary groups (not root): " + js::safe_strerror(errno));
         }
         if (setgid(gid) != 0) {
-            LOG_ERROR("Failed to setgid(" + std::to_string(gid) + "): " + std::string(strerror(errno)));
+            LOG_ERROR("Failed to setgid(" + std::to_string(gid) + "): " + js::safe_strerror(errno));
             return false;
         }
         LOG_INFO("Dropped group privileges to GID " + std::to_string(gid));
@@ -505,7 +505,7 @@ bool Server::apply_security() {
     if (config_.drop_uid >= 0) {
         uid_t uid = static_cast<uid_t>(config_.drop_uid);
         if (setuid(uid) != 0) {
-            LOG_ERROR("Failed to setuid(" + std::to_string(uid) + "): " + std::string(strerror(errno)));
+            LOG_ERROR("Failed to setuid(" + std::to_string(uid) + "): " + js::safe_strerror(errno));
             return false;
         }
         LOG_INFO("Dropped user privileges to UID " + std::to_string(uid));
@@ -688,10 +688,10 @@ bool Server::apply_security() {
             if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) == 0) {
                 LOG_INFO("seccomp BPF filter installed: syscall allowlist active");
             } else {
-                LOG_WARN("Failed to install seccomp filter: " + std::string(strerror(errno)));
+                LOG_WARN("Failed to install seccomp filter: " + js::safe_strerror(errno));
             }
         } else {
-            LOG_WARN("Failed to set PR_SET_NO_NEW_PRIVS: " + std::string(strerror(errno)));
+            LOG_WARN("Failed to set PR_SET_NO_NEW_PRIVS: " + js::safe_strerror(errno));
         }
     }
 #endif
@@ -734,7 +734,7 @@ void Server::event_loop() {
 
         if (nfds < 0) {
             if (errno == EINTR) continue;
-            LOG_ERROR("epoll_wait error: " + std::string(strerror(errno)));
+            LOG_ERROR("epoll_wait error: " + js::safe_strerror(errno));
             break;
         }
 
@@ -751,7 +751,7 @@ void Server::event_loop() {
 
                     if (client_fd < 0) {
                         if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                        LOG_WARN("accept failed: " + std::string(strerror(errno)));
+                        LOG_WARN("accept failed: " + js::safe_strerror(errno));
                         break;
                     }
 

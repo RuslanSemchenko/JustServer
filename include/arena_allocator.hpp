@@ -43,6 +43,23 @@ public:
         other.total_allocated_ = 0;
     }
 
+    ArenaAllocator& operator=(ArenaAllocator&& other) noexcept {
+        if (this != &other) {
+            for (auto* block : blocks_) {
+                std::free(block);
+            }
+            blocks_ = std::move(other.blocks_);
+            current_ = other.current_;
+            end_ = other.end_;
+            block_size_ = other.block_size_;
+            total_allocated_ = other.total_allocated_;
+            other.current_ = nullptr;
+            other.end_ = nullptr;
+            other.total_allocated_ = 0;
+        }
+        return *this;
+    }
+
     // Allocate aligned memory from the arena
     [[nodiscard]] void* allocate(size_t size, size_t alignment = alignof(std::max_align_t)) {
         // Align current pointer
@@ -108,7 +125,7 @@ public:
         for (size_t i = 0; i + 1 < blocks_.size(); ++i) {
             used += block_size_; // Approximate
         }
-        if (current_ && !blocks_.empty()) {
+        if (current_) {
             used += static_cast<size_t>(current_ - blocks_.back());
         }
         return used;

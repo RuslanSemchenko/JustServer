@@ -133,7 +133,7 @@ private:
     // Internal callback tracking
     struct PendingOp {
         IoCallback callback;
-        IoOp type;
+        IoOp type = IoOp::NOP;
         bool multishot = false;
     };
 

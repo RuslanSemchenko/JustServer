@@ -52,7 +52,7 @@ TEST(unicode_percent_decode) {
 
 TEST(unicode_normalize_strips_dangerous) {
     // Zero-width space (U+200B) should be stripped
-    std::string input = "test\xe2\x80\x8bvalue"; // test + ZWSP + value
+    std::string input = "test" "\xe2\x80\x8b" "value"; // test + ZWSP + value
     auto result = Unicode::normalize_utf8(input);
     ASSERT_TRUE(result == "testvalue");
     return true;

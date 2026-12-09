@@ -486,11 +486,21 @@ std::string StreamingCompressor::feed(std::string_view input) {
                     uint8_t buf[8192];
                     zs->next_out = buf;
                     zs->avail_out = sizeof(buf);
-                    if (deflate(zs, Z_NO_FLUSH) == Z_STREAM_ERROR) return output;
+                    if (deflate(zs, Z_NO_FLUSH) == Z_STREAM_ERROR) {
+                        zs->next_in = nullptr;
+                        zs->avail_in = 0;
+                        zs->next_out = nullptr;
+                        zs->avail_out = 0;
+                        return output;
+                    }
                     output.append(reinterpret_cast<char*>(buf), sizeof(buf) - zs->avail_out);
                 } while (zs->avail_out == 0);
                 offset += in_chunk;
             }
+            zs->next_in = nullptr;
+            zs->avail_in = 0;
+            zs->next_out = nullptr;
+            zs->avail_out = 0;
             break;
         }
         default: return std::string(input);
@@ -551,6 +561,8 @@ std::string StreamingCompressor::finish() {
                 if (ret == Z_STREAM_ERROR) break;
                 output.append(reinterpret_cast<char*>(buf), sizeof(buf) - zs->avail_out);
             } while (ret != Z_STREAM_END);
+            zs->next_out = nullptr;
+            zs->avail_out = 0;
             break;
         }
         default: break;

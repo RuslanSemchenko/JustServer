@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstring>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <cstdio>
 #include <chrono>
 #include <ctime>
@@ -34,6 +37,16 @@ private:
     LogLevel level_ = LogLevel::INFO;
     std::mutex mutex_;
 };
+
+inline std::string safe_strerror(int err) {
+    char buf[256]{};
+    auto res = ::strerror_r(err, buf, sizeof(buf));
+    if constexpr (std::is_same_v<decltype(res), int>) {
+        return (res == 0) ? std::string(buf) : ("errno " + std::to_string(err));
+    } else {
+        return (res != nullptr) ? std::string(res) : ("errno " + std::to_string(err));
+    }
+}
 
 // Convenience macros
 #define LOG_DEBUG(msg) js::Logger::instance().debug(msg)

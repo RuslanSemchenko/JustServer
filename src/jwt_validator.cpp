@@ -196,12 +196,16 @@ bool JwtValidator::skip_json_value(std::string_view json, size_t& pos) {
             while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9') ++pos;
         }
         return true;
-    } else if (json.substr(pos).starts_with("true")) {
-        pos += 4; return true;
-    } else if (json.substr(pos).starts_with("false")) {
-        pos += 5; return true;
-    } else if (json.substr(pos).starts_with("null")) {
-        pos += 4; return true;
+    } else {
+        const auto rest = json.substr(pos);
+        if (rest.starts_with("true") || rest.starts_with("null")) {
+            pos += 4;
+            return true;
+        }
+        if (rest.starts_with("false")) {
+            pos += 5;
+            return true;
+        }
     }
     return false;
 }

@@ -1,0 +1,724 @@
+#include "wasm_internal.hpp"
+
+#include <cmath>
+#include <cstring>
+#include <utility>
+
+namespace js {
+
+std::optional<Value> WasmInterpreter::Impl::call_export(std::string_view name) {
+    error.clear();
+    if (!module_loaded) {
+        fail("no WebAssembly module is loaded");
+        return std::nullopt;
+    }
+    auto it = exports.find(std::string(name));
+    if (it == exports.end() || it->second.kind != 0) {
+        fail("function export not found: " + std::string(name));
+        return std::nullopt;
+    }
+    const auto index = it->second.index;
+    if (index >= imports.size() + function_types.size()) {
+        fail("invalid function export index");
+        return std::nullopt;
+    }
+    size_t fuel = 1'000'000;
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    auto result = invoke(index, {}, 0, fuel, deadline);
+    if (!result && error.empty()) fail("function invocation failed");
+    return result;
+}
+
+std::optional<Value> WasmInterpreter::Impl::invoke(
+    uint32_t function_index, std::vector<Value> args, size_t depth, size_t& fuel,
+    std::chrono::steady_clock::time_point deadline) {
+    if (depth >= MAX_CALL_DEPTH) {
+        fail("maximum WebAssembly call depth exceeded");
+        return std::nullopt;
+    }
+    if (function_index < imports.size()) {
+        const auto& import = imports[function_index];
+        return invoke_host(import, types[import.type_index], args);
+    }
+    size_t body_index = function_index - imports.size();
+    if (body_index >= bodies.size()) {
+        fail("call references an invalid function");
+        return std::nullopt;
+    }
+    const auto& type = types[function_types[body_index]];
+    if (args.size() != type.params.size()) {
+        fail("function called with wrong number of arguments");
+        return std::nullopt;
+    }
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i].type != type.params[i]) {
+            fail("function called with wrong argument type");
+            return std::nullopt;
+        }
+    }
+    auto locals = std::move(args);
+    // Setting up a frame is proportional to the local count, so it must cost
+    // fuel: otherwise deep recursion into a function with many locals is a
+    // cheap way to allocate memory the budget never accounts for.
+    fuel -= std::min<size_t>(fuel, bodies[body_index].locals.size());
+    for (ValueType local_type : bodies[body_index].locals) {
+        locals.push_back({local_type, 0});
+    }
+    return execute(bodies[body_index], type, std::move(locals), depth, fuel, deadline);
+}
+
+std::optional<Value> WasmInterpreter::Impl::execute(
+    const FunctionBody& body, const FunctionType& type, std::vector<Value> locals,
+    size_t depth, size_t& fuel, std::chrono::steady_clock::time_point deadline) {
+    Reader code(body.code);
+    std::vector<Value> stack;
+    struct Control {
+        uint8_t kind;
+        size_t start;
+        size_t end;
+        size_t alternate;
+        size_t height;
+        bool has_result;
+        ValueType result_type;
+    };
+    std::vector<Control> controls;
+
+    // Precomputed at load time; never recomputed per call.
+    const std::vector<size_t>& matching = body.matching;
+    const std::vector<size_t>& alternate = body.alternate;
+    if (matching.size() != body.code.size() || alternate.size() != body.code.size()) {
+        fail("missing control-flow information for function body");
+        return std::nullopt;
+    }
+
+    auto pop = [&](ValueType expected, Value& output) {
+        if (stack.empty() || stack.back().type != expected) {
+            fail("operand stack underflow or type mismatch");
+            return false;
+        }
+        output = stack.back();
+        stack.pop_back();
+        return true;
+    };
+    auto push = [&](Value value) {
+        if (stack.size() >= MAX_VALUE_STACK) {
+            fail("operand stack limit exceeded");
+            return false;
+        }
+        stack.push_back(value);
+        return true;
+    };
+    auto read_u32 = [&](uint32_t& value) { return code.u32(value); };
+    auto branch = [&](uint32_t depth_value) -> std::optional<int> {
+        if (depth_value >= controls.size()) {
+            fail("branch depth is out of range");
+            return std::nullopt;
+        }
+        size_t target_index = controls.size() - 1 - depth_value;
+        Control target = controls[target_index];
+        // A branch to a loop jumps to the loop header, whose label takes the
+        // block parameters (none here) and not the block result. Only forward
+        // targets carry a result value.
+        const bool carries_result = target.has_result && target.kind != 0x03;
+        Value result;
+        if (carries_result && !pop(target.result_type, result)) return std::nullopt;
+        if (stack.size() < target.height) {
+            fail("branch invalidates the operand stack");
+            return std::nullopt;
+        }
+        stack.resize(target.height);
+        if (carries_result) stack.push_back(result);
+        if (target.kind == 0xff) return 2;
+        if (target.kind == 0x03) {
+            controls.resize(target_index + 1);
+            code = Reader(body.code, target.start);
+            return 1;
+        }
+        controls.resize(target_index);
+        code = Reader(body.code, target.end + 1);
+        return 1;
+    };
+
+    controls.push_back({0xff, 0, body.code.size() - 1, body.code.size() - 1,
+                        0, !type.results.empty(),
+                        type.results.empty() ? ValueType::I32 : type.results[0]});
+
+    while (!code.empty()) {
+        if (fuel == 0 || std::chrono::steady_clock::now() > deadline) {
+            fail("WebAssembly execution budget exceeded");
+            return std::nullopt;
+        }
+        --fuel;
+        size_t opcode_position = code.position();
+        uint8_t opcode = 0;
+        if (!code.byte(opcode)) break;
+        uint32_t immediate = 0;
+        int64_t signed_immediate = 0;
+        Value a, b;
+        switch (opcode) {
+            case 0x00:
+                fail("WebAssembly unreachable instruction executed");
+                return std::nullopt;
+            case 0x01:
+                break;
+            case 0x02: case 0x03: case 0x04: {
+                uint8_t block_type = 0;
+                if (!code.byte(block_type)) {
+                    fail("truncated block type");
+                    return std::nullopt;
+                }
+                bool has_result = block_type != 0x40;
+                ValueType result_type = has_result ? static_cast<ValueType>(block_type)
+                                                   : ValueType::I32;
+                bool condition = true;
+                if (opcode == 0x04) {
+                    if (!pop(ValueType::I32, a)) return std::nullopt;
+                    condition = a.as_i32() != 0;
+                }
+                size_t end = matching[opcode_position];
+                size_t alt = alternate[opcode_position];
+                if (end >= body.code.size()) {
+                    fail("invalid block structure");
+                    return std::nullopt;
+                }
+                if (opcode == 0x04 && !condition) {
+                    if (alt != body.code.size()) {
+                        controls.push_back({opcode, code.position(), end, alt,
+                                            stack.size(), has_result, result_type});
+                        code = Reader(body.code, alt + 1);
+                    } else {
+                        code = Reader(body.code, end + 1);
+                    }
+                } else {
+                    controls.push_back({opcode, code.position(), end, alt, stack.size(),
+                                        has_result, result_type});
+                }
+                break;
+            }
+            case 0x05: {
+                if (controls.empty() || controls.back().kind != 0x04 ||
+                    controls.back().alternate != opcode_position) {
+                    fail("unexpected else");
+                    return std::nullopt;
+                }
+                auto control = controls.back();
+                controls.pop_back();
+                if (control.has_result && !pop(control.result_type, a)) return std::nullopt;
+                if (stack.size() < control.height) {
+                    fail("else invalidates the operand stack");
+                    return std::nullopt;
+                }
+                stack.resize(control.height);
+                if (control.has_result) stack.push_back(a);
+                code = Reader(body.code, control.end + 1);
+                break;
+            }
+            case 0x0b: {
+                if (controls.empty()) {
+                    fail("unexpected end");
+                    return std::nullopt;
+                }
+                auto control = controls.back();
+                controls.pop_back();
+                if (control.has_result && !pop(control.result_type, a)) return std::nullopt;
+                if (stack.size() < control.height) {
+                    fail("end invalidates the operand stack");
+                    return std::nullopt;
+                }
+                stack.resize(control.height);
+                if (control.has_result) stack.push_back(a);
+                if (control.kind == 0xff) {
+                    if (type.results.empty()) {
+                        if (!stack.empty()) {
+                            fail("function leaves values on the operand stack");
+                            return std::nullopt;
+                        }
+                        return Value::i32(0);
+                    }
+                    if (!pop(type.results[0], a)) return std::nullopt;
+                    if (!stack.empty()) {
+                        fail("function leaves values on the operand stack");
+                        return std::nullopt;
+                    }
+                    return a;
+                }
+                break;
+            }
+            case 0x0c: case 0x0d: {
+                if (!read_u32(immediate)) {
+                    fail("truncated branch depth");
+                    return std::nullopt;
+                }
+                if (opcode == 0x0d) {
+                    if (!pop(ValueType::I32, a)) return std::nullopt;
+                    if (a.as_i32() == 0) break;
+                }
+                auto status = branch(immediate);
+                if (!status) return std::nullopt;
+                if (*status == 2) {
+                    if (type.results.empty()) {
+                        if (!stack.empty()) {
+                            fail("function branch leaves values on the operand stack");
+                            return std::nullopt;
+                        }
+                        return Value::i32(0);
+                    }
+                    if (!pop(type.results[0], a)) return std::nullopt;
+                    if (!stack.empty()) {
+                        fail("function branch leaves values on the operand stack");
+                        return std::nullopt;
+                    }
+                    return a;
+                }
+                break;
+            }
+            case 0x0e: {
+                uint32_t count = 0;
+                if (!code.u32(count) || count > MAX_FUNCTIONS) {
+                    fail("invalid br_table");
+                    return std::nullopt;
+                }
+                // Reading and materialising the table is proportional to the
+                // label count, so it has to cost fuel accordingly.
+                fuel -= std::min<size_t>(fuel, count);
+                std::vector<uint32_t> labels(count + 1);
+                for (auto& label : labels) {
+                    if (!code.u32(label)) {
+                        fail("truncated br_table");
+                        return std::nullopt;
+                    }
+                }
+                if (!pop(ValueType::I32, a)) return std::nullopt;
+                uint32_t index = a.as_i32();
+                auto status = branch(labels[index < count ? index : count]);
+                if (!status) return std::nullopt;
+                if (*status == 2) {
+                    if (type.results.empty()) {
+                        if (!stack.empty()) {
+                            fail("function branch leaves values on the operand stack");
+                            return std::nullopt;
+                        }
+                        return Value::i32(0);
+                    }
+                    if (!pop(type.results[0], a)) return std::nullopt;
+                    if (!stack.empty()) {
+                        fail("function branch leaves values on the operand stack");
+                        return std::nullopt;
+                    }
+                    return a;
+                }
+                break;
+            }
+            case 0x0f:
+                if (type.results.empty()) {
+                    if (!stack.empty()) {
+                        fail("return leaves values on the operand stack");
+                        return std::nullopt;
+                    }
+                    return Value::i32(0);
+                }
+                if (!pop(type.results[0], a)) return std::nullopt;
+                if (!stack.empty()) {
+                    fail("return leaves values on the operand stack");
+                    return std::nullopt;
+                }
+                return a;
+            case 0x10: {
+                uint32_t index = 0;
+                if (!code.u32(index) || index >= imports.size() + function_types.size()) {
+                    fail("call references invalid function");
+                    return std::nullopt;
+                }
+                const auto& called_type = types[index < imports.size()
+                    ? imports[index].type_index : function_types[index - imports.size()]];
+                std::vector<Value> args(called_type.params.size());
+                for (size_t i = args.size(); i > 0; --i) {
+                    if (!pop(called_type.params[i - 1], args[i - 1])) return std::nullopt;
+                }
+                auto result = invoke(index, std::move(args), depth + 1, fuel, deadline);
+                if (!result) {
+                    if (!called_type.results.empty()) return std::nullopt;
+                    if (!error.empty()) return std::nullopt;
+                } else if (!called_type.results.empty() && !push(*result)) {
+                    return std::nullopt;
+                }
+                break;
+            }
+            case 0x1a:
+                if (stack.empty()) {
+                    fail("drop on empty operand stack");
+                    return std::nullopt;
+                }
+                stack.pop_back();
+                break;
+            case 0x1b: {
+                if (!pop(ValueType::I32, a) || stack.size() < 2) {
+                    if (error.empty()) fail("select operand stack underflow");
+                    return std::nullopt;
+                }
+                b = stack.back(); stack.pop_back();
+                Value c = stack.back(); stack.pop_back();
+                if (b.type != c.type) {
+                    fail("select operands have different types");
+                    return std::nullopt;
+                }
+                if (!push(a.as_i32() != 0 ? c : b)) return std::nullopt;
+                break;
+            }
+            case 0x20: case 0x21: case 0x22: {
+                if (!code.u32(immediate) || immediate >= locals.size()) {
+                    fail("local index out of range");
+                    return std::nullopt;
+                }
+                if (opcode == 0x20) {
+                    if (!push(locals[immediate])) return std::nullopt;
+                } else {
+                    if (stack.empty() || stack.back().type != locals[immediate].type) {
+                        fail("local assignment type mismatch");
+                        return std::nullopt;
+                    }
+                    locals[immediate] = stack.back();
+                    if (opcode == 0x21) stack.pop_back();
+                }
+                break;
+            }
+            case 0x28: case 0x29: case 0x2a: case 0x2b:
+            case 0x2c: case 0x2d:
+            case 0x2e: case 0x2f: case 0x30: case 0x31:
+            case 0x32: case 0x33: case 0x34: case 0x35: {
+                uint32_t alignment = 0, offset = 0;
+                if (!code.u32(alignment) || !code.u32(offset) ||
+                    !pop(ValueType::I32, a)) {
+                    fail("invalid memory load");
+                    return std::nullopt;
+                }
+                uint64_t address64 = static_cast<uint64_t>(a.as_i32()) + offset;
+                size_t width = (opcode == 0x28 || opcode == 0x2a) ? 4 :
+                               (opcode == 0x29 || opcode == 0x2b) ? 8 :
+                               (opcode == 0x2c || opcode == 0x2d) ? 1 :
+                               (opcode == 0x2e || opcode == 0x2f) ? 2 :
+                               (opcode == 0x30 || opcode == 0x31) ? 1 :
+                               (opcode == 0x32 || opcode == 0x33) ? 2 : 4;
+                if (address64 > std::numeric_limits<uint32_t>::max() ||
+                    !has_memory || !range(static_cast<uint32_t>(address64), width)) {
+                    fail("out-of-bounds memory load");
+                    return std::nullopt;
+                }
+                uint64_t raw = 0;
+                std::memcpy(&raw, memory.data() + static_cast<size_t>(address64), width);
+                if (opcode == 0x28) {
+                    if (!push(Value::i32(static_cast<uint32_t>(raw)))) return std::nullopt;
+                } else if (opcode == 0x29) {
+                    if (!push(Value::i64(raw))) return std::nullopt;
+                } else if (opcode == 0x2a) {
+                    if (!push(Value{ValueType::F32, static_cast<uint32_t>(raw)}))
+                        return std::nullopt;
+                } else if (opcode == 0x2b) {
+                    if (!push(Value{ValueType::F64, raw})) return std::nullopt;
+                } else if (opcode == 0x2c || opcode == 0x2d) {
+                    uint8_t value = static_cast<uint8_t>(raw);
+                    uint32_t result = opcode == 0x2c
+                        ? static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(value)))
+                        : value;
+                    if (!push(Value::i32(result))) return std::nullopt;
+                } else if (opcode == 0x2e || opcode == 0x2f) {
+                    uint16_t value = static_cast<uint16_t>(raw);
+                    uint32_t result = opcode == 0x2e
+                        ? static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(value)))
+                        : value;
+                    if (!push(Value::i32(result))) return std::nullopt;
+                } else if (opcode == 0x30 || opcode == 0x31) {
+                    uint8_t value = static_cast<uint8_t>(raw);
+                    uint64_t result = opcode == 0x30
+                        ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(value)))
+                        : value;
+                    if (!push(Value::i64(result))) return std::nullopt;
+                } else if (opcode == 0x32 || opcode == 0x33) {
+                    uint16_t value = static_cast<uint16_t>(raw);
+                    uint64_t result = opcode == 0x32
+                        ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(value)))
+                        : value;
+                    if (!push(Value::i64(result))) return std::nullopt;
+                } else { // 0x34 or 0x35
+                    uint32_t value = static_cast<uint32_t>(raw);
+                    uint64_t result = opcode == 0x34
+                        ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(value)))
+                        : value;
+                    if (!push(Value::i64(result))) return std::nullopt;
+                }
+                break;
+            }
+            case 0x36: case 0x37: case 0x38: case 0x39:
+            case 0x3a: case 0x3b: case 0x3c: case 0x3d: case 0x3e: {
+                uint32_t alignment = 0, offset = 0;
+                if (!code.u32(alignment) || !code.u32(offset)) {
+                    fail("invalid memory store immediate");
+                    return std::nullopt;
+                }
+                ValueType value_type = opcode == 0x37 || opcode >= 0x3c
+                    ? ValueType::I64 : opcode == 0x38 ? ValueType::F32
+                    : opcode == 0x39 ? ValueType::F64 : ValueType::I32;
+                if (!pop(value_type, b) || !pop(ValueType::I32, a)) return std::nullopt;
+                uint64_t address64 = static_cast<uint64_t>(a.as_i32()) + offset;
+                size_t width = opcode == 0x36 || opcode == 0x38 ? 4 :
+                               opcode == 0x37 || opcode == 0x39 ? 8 :
+                               opcode == 0x3a || opcode == 0x3c ? 1 :
+                               opcode == 0x3b || opcode == 0x3d ? 2 : 4;
+                if (address64 > std::numeric_limits<uint32_t>::max() ||
+                    !has_memory || !range(static_cast<uint32_t>(address64), width)) {
+                    fail("out-of-bounds memory store");
+                    return std::nullopt;
+                }
+                uint64_t raw = b.bits;
+                std::memcpy(memory.data() + static_cast<size_t>(address64), &raw, width);
+                break;
+            }
+            case 0x3f: {
+                uint32_t memory_index = 0;
+                if (!code.u32(memory_index) || memory_index != 0 || !has_memory) {
+                    fail("memory.size requires memory zero");
+                    return std::nullopt;
+                }
+                if (!push(Value::i32(static_cast<uint32_t>(memory.size() / WASM_PAGE_SIZE))))
+                    return std::nullopt;
+                break;
+            }
+            case 0x40: {
+                uint32_t memory_index = 0;
+                if (!code.u32(memory_index) || memory_index != 0 ||
+                    !pop(ValueType::I32, a) || !has_memory) {
+                    fail("invalid memory.grow");
+                    return std::nullopt;
+                }
+                uint32_t old_pages = static_cast<uint32_t>(memory.size() / WASM_PAGE_SIZE);
+                uint32_t grow_pages = a.as_i32();
+                if (old_pages > memory_max_pages || grow_pages > memory_max_pages - old_pages) {
+                    if (!push(Value::i32(UINT32_MAX))) return std::nullopt;
+                } else {
+                    try {
+                        memory.resize((static_cast<size_t>(old_pages) + grow_pages) * WASM_PAGE_SIZE);
+                        if (!push(Value::i32(old_pages))) return std::nullopt;
+                    } catch (const std::bad_alloc&) {
+                        if (!push(Value::i32(UINT32_MAX))) return std::nullopt;
+                    }
+                }
+                break;
+            }
+            case 0x41:
+                if (!code.s64(signed_immediate, 5) ||
+                    !push(Value::i32(static_cast<uint32_t>(signed_immediate)))) {
+                    fail("invalid i32.const");
+                    return std::nullopt;
+                }
+                break;
+            case 0x42:
+                if (!code.s64(signed_immediate, 10) ||
+                    !push(Value::i64(static_cast<uint64_t>(signed_immediate)))) {
+                    fail("invalid i64.const");
+                    return std::nullopt;
+                }
+                break;
+            case 0x43: {
+                std::span<const uint8_t> raw;
+                if (!code.bytes(4, raw)) {
+                    fail("invalid f32.const");
+                    return std::nullopt;
+                }
+                uint32_t bits = 0;
+                std::memcpy(&bits, raw.data(), 4);
+                if (!push(Value{ValueType::F32, bits})) return std::nullopt;
+                break;
+            }
+            case 0x44: {
+                std::span<const uint8_t> raw;
+                if (!code.bytes(8, raw)) {
+                    fail("invalid f64.const");
+                    return std::nullopt;
+                }
+                uint64_t bits = 0;
+                std::memcpy(&bits, raw.data(), 8);
+                if (!push(Value{ValueType::F64, bits})) return std::nullopt;
+                break;
+            }
+            case 0x45: case 0x46: case 0x47: case 0x48: case 0x49:
+            case 0x4a: case 0x4b: case 0x4c: case 0x4d: case 0x4e:
+            case 0x4f: {
+                if (!pop(ValueType::I32, b)) return std::nullopt;
+                bool result = false;
+                if (opcode == 0x45) {
+                    result = b.as_i32() == 0;
+                } else {
+                    if (!pop(ValueType::I32, a)) return std::nullopt;
+                    switch (opcode) {
+                        case 0x46: result = a.as_i32() == b.as_i32(); break;
+                        case 0x47: result = a.as_i32() != b.as_i32(); break;
+                        case 0x48: result = static_cast<int32_t>(a.as_i32()) < static_cast<int32_t>(b.as_i32()); break;
+                        case 0x49: result = a.as_i32() < b.as_i32(); break;
+                        case 0x4a: result = static_cast<int32_t>(a.as_i32()) > static_cast<int32_t>(b.as_i32()); break;
+                        case 0x4b: result = a.as_i32() > b.as_i32(); break;
+                        case 0x4c: result = static_cast<int32_t>(a.as_i32()) <= static_cast<int32_t>(b.as_i32()); break;
+                        case 0x4d: result = a.as_i32() <= b.as_i32(); break;
+                        case 0x4e: result = static_cast<int32_t>(a.as_i32()) >= static_cast<int32_t>(b.as_i32()); break;
+                        case 0x4f: result = a.as_i32() >= b.as_i32(); break;
+                        default: fail("unexpected i32 comparison opcode"); return std::nullopt;
+                    }
+                }
+                if (!push(Value::i32(result ? 1u : 0u))) return std::nullopt;
+                break;
+            }
+            case 0x50: case 0x51: case 0x52: case 0x53: case 0x54:
+            case 0x55: case 0x56: case 0x57: case 0x58: case 0x59:
+            case 0x5a: {
+                if (!pop(ValueType::I64, b)) return std::nullopt;
+                bool result = false;
+                if (opcode == 0x50) {
+                    result = b.as_i64() == 0;
+                } else {
+                    if (!pop(ValueType::I64, a)) return std::nullopt;
+                    switch (opcode) {
+                        case 0x51: result = a.as_i64() == b.as_i64(); break;
+                        case 0x52: result = a.as_i64() != b.as_i64(); break;
+                        case 0x53: result = static_cast<int64_t>(a.as_i64()) < static_cast<int64_t>(b.as_i64()); break;
+                        case 0x54: result = a.as_i64() < b.as_i64(); break;
+                        case 0x55: result = static_cast<int64_t>(a.as_i64()) > static_cast<int64_t>(b.as_i64()); break;
+                        case 0x56: result = a.as_i64() > b.as_i64(); break;
+                        case 0x57: result = static_cast<int64_t>(a.as_i64()) <= static_cast<int64_t>(b.as_i64()); break;
+                        case 0x58: result = a.as_i64() <= b.as_i64(); break;
+                        case 0x59: result = static_cast<int64_t>(a.as_i64()) >= static_cast<int64_t>(b.as_i64()); break;
+                        case 0x5a: result = a.as_i64() >= b.as_i64(); break;
+                        default: fail("unexpected i64 comparison opcode"); return std::nullopt;
+                    }
+                }
+                if (!push(Value::i32(result ? 1u : 0u))) return std::nullopt;
+                break;
+            }
+            case 0x67: case 0x68: case 0x69: {
+                if (!pop(ValueType::I32, a)) return std::nullopt;
+                uint32_t result = opcode == 0x67 ? std::countl_zero(a.as_i32())
+                    : opcode == 0x68 ? std::countr_zero(a.as_i32())
+                                     : std::popcount(a.as_i32());
+                if (!push(Value::i32(result))) return std::nullopt;
+                break;
+            }
+            case 0x6a: case 0x6b: case 0x6c: case 0x6d: case 0x6e:
+            case 0x6f: case 0x70:
+            case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
+            case 0x76: case 0x77: case 0x78: {
+                if (!pop(ValueType::I32, b) || !pop(ValueType::I32, a)) return std::nullopt;
+                uint32_t x = a.as_i32(), y = b.as_i32(), result = 0;
+                switch (opcode) {
+                    case 0x6a: result = x + y; break;
+                    case 0x6b: result = x - y; break;
+                    case 0x6c: result = x * y; break;
+                    case 0x6d:
+                        if (static_cast<int32_t>(y) == 0 ||
+                            (x == 0x80000000u && y == UINT32_MAX)) {
+                            fail("invalid i32.div_s");
+                            return std::nullopt;
+                        }
+                        result = static_cast<uint32_t>(static_cast<int32_t>(x) / static_cast<int32_t>(y)); break;
+                    case 0x6e:
+                        if (y == 0) { fail("division by zero"); return std::nullopt; }
+                        result = x / y; break;
+                    case 0x6f:
+                        if (static_cast<int32_t>(y) == 0) {
+                            fail("remainder by zero"); return std::nullopt;
+                        }
+                        result = x == 0x80000000u && y == UINT32_MAX
+                            ? 0u : static_cast<uint32_t>(static_cast<int32_t>(x) %
+                                                         static_cast<int32_t>(y));
+                        break;
+                    case 0x70:
+                        if (y == 0) { fail("remainder by zero"); return std::nullopt; }
+                        result = x % y; break;
+                    case 0x71: result = x & y; break;
+                    case 0x72: result = x | y; break;
+                    case 0x73: result = x ^ y; break;
+                    case 0x74: result = x << (y & 31); break;
+                    case 0x75: result = static_cast<uint32_t>(static_cast<int32_t>(x) >> (y & 31)); break;
+                    case 0x76: result = x >> (y & 31); break;
+                    case 0x77: result = std::rotl(x, static_cast<int>(y & 31)); break;
+                    case 0x78: result = std::rotr(x, static_cast<int>(y & 31)); break;
+                    default: fail("unexpected i32 arithmetic opcode"); return std::nullopt;
+                }
+                if (!push(Value::i32(result))) return std::nullopt;
+                break;
+            }
+            case 0x79: case 0x7a: case 0x7b: {
+                if (!pop(ValueType::I64, a)) return std::nullopt;
+                uint64_t value = a.as_i64();
+                uint64_t result = opcode == 0x79 ? std::countl_zero(value)
+                    : opcode == 0x7a ? std::countr_zero(value)
+                                     : std::popcount(value);
+                if (!push(Value::i64(result))) return std::nullopt;
+                break;
+            }
+            case 0x7c: case 0x7d: case 0x7e: case 0x7f: case 0x80:
+            case 0x81: case 0x82:
+            case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
+            case 0x88: case 0x89: case 0x8a: {
+                if (!pop(ValueType::I64, b) || !pop(ValueType::I64, a)) return std::nullopt;
+                uint64_t x = a.as_i64(), y = b.as_i64(), result = 0;
+                switch (opcode) {
+                    case 0x7c: result = x + y; break;
+                    case 0x7d: result = x - y; break;
+                    case 0x7e: result = x * y; break;
+                    case 0x7f:
+                        if (static_cast<int64_t>(y) == 0 ||
+                            (x == (uint64_t{1} << 63) && y == UINT64_MAX)) {
+                            fail("invalid i64.div_s"); return std::nullopt;
+                        }
+                        result = static_cast<uint64_t>(static_cast<int64_t>(x) / static_cast<int64_t>(y)); break;
+                    case 0x80:
+                        if (y == 0) { fail("division by zero"); return std::nullopt; }
+                        result = x / y; break;
+                    case 0x81:
+                        if (static_cast<int64_t>(y) == 0) {
+                            fail("remainder by zero"); return std::nullopt;
+                        }
+                        result = x == (uint64_t{1} << 63) && y == UINT64_MAX
+                            ? 0 : static_cast<uint64_t>(static_cast<int64_t>(x) %
+                                                        static_cast<int64_t>(y));
+                        break;
+                    case 0x82:
+                        if (y == 0) { fail("remainder by zero"); return std::nullopt; }
+                        result = x % y; break;
+                    case 0x83: result = x & y; break;
+                    case 0x84: result = x | y; break;
+                    case 0x85: result = x ^ y; break;
+                    case 0x86: result = x << (y & 63); break;
+                    case 0x87: result = static_cast<uint64_t>(static_cast<int64_t>(x) >> (y & 63)); break;
+                    case 0x88: result = x >> (y & 63); break;
+                    case 0x89: result = std::rotl(x, static_cast<int>(y & 63)); break;
+                    case 0x8a: result = std::rotr(x, static_cast<int>(y & 63)); break;
+                    default: fail("unexpected i64 arithmetic opcode"); return std::nullopt;
+                }
+                if (!push(Value::i64(result))) return std::nullopt;
+                break;
+            }
+            case 0xa7:
+                if (!pop(ValueType::I64, a) || !push(Value::i32(static_cast<uint32_t>(a.as_i64()))))
+                    return std::nullopt;
+                break;
+            case 0xac:
+                if (!pop(ValueType::I32, a) ||
+                    !push(Value::i64(static_cast<uint64_t>(static_cast<int64_t>(
+                        static_cast<int32_t>(a.as_i32())))))) return std::nullopt;
+                break;
+            case 0xad:
+                if (!pop(ValueType::I32, a) || !push(Value::i64(a.as_i32()))) return std::nullopt;
+                break;
+            default:
+                {
+                    static constexpr char kHex[] = "0123456789abcdef";
+                    const std::string hex = {kHex[opcode >> 4], kHex[opcode & 0x0f]};
+                    fail("unsupported opcode 0x" + hex);
+                }
+                return std::nullopt;
+        }
+    }
+    fail("function exited without end opcode");
+    return std::nullopt;
+}
+
+} // namespace js

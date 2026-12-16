@@ -1,4 +1,4 @@
-#include "compression.hpp"
+#include "http/compression.hpp"
 #include <cassert>
 #include <iostream>
 #include <string>

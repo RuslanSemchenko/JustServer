@@ -1,8 +1,10 @@
-#include "wasm_interpreter.hpp"
+#include "plugins/wasm_interpreter.hpp"
 
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <iostream>
 #include <filesystem>
@@ -131,6 +133,36 @@ std::vector<uint8_t> module_with_log_import() {
     append_u32(segment, 5);
     segment.insert(segment.end(), {'h', 'e', 'l', 'l', 'o'});
     append_section(module, 11, segment);
+    return module;
+}
+
+// Same shape as module_with_log_import(), but the pointer/length passed to the
+// host import are supplied as raw signed-LEB bytes so that the tests can ask
+// for out-of-memory and oversized strings.
+std::vector<uint8_t> module_calling_log(const std::vector<uint8_t>& ptr_const,
+                                        const std::vector<uint8_t>& len_const) {
+    std::vector<uint8_t> module{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+    append_section(module, 1, {2, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 1, 0x7f});
+    std::vector<uint8_t> imports{1};
+    append_string(imports, "env");
+    append_string(imports, "log_info");
+    imports.insert(imports.end(), {0, 0});
+    append_section(module, 2, imports);
+    append_section(module, 3, {1, 1});
+    append_section(module, 5, {1, 0, 1});
+    std::vector<uint8_t> exports{1};
+    append_string(exports, "on_request");
+    exports.insert(exports.end(), {0, 1});
+    append_section(module, 7, exports);
+    std::vector<uint8_t> body{0, 0x41};
+    body.insert(body.end(), ptr_const.begin(), ptr_const.end());
+    body.push_back(0x41);
+    body.insert(body.end(), len_const.begin(), len_const.end());
+    body.insert(body.end(), {0x10, 0, 0x41, 0, 0x0b});
+    std::vector<uint8_t> code{1};
+    append_u32(code, static_cast<uint32_t>(body.size()));
+    code.insert(code.end(), body.begin(), body.end());
+    append_section(module, 10, code);
     return module;
 }
 
@@ -264,6 +296,115 @@ void run_wasm_tests() {
         assert(!runtime.load_module_bytes(invalid, sizeof(invalid)));
         assert(!runtime.last_error().empty());
         assert(!runtime.call_function("missing"));
+    }
+
+    // A host import that fails must abort the invocation even though log_info
+    // returns nothing (it used to be reported as a successful call).
+    {
+        js::WasmInterpreter runtime(64 * 1024, std::chrono::milliseconds{50});
+        bool logged = false;
+        js::PluginHostFunctions host;
+        host.log_info = [&logged](const std::string&) { logged = true; };
+        runtime.set_host_functions(host);
+        // ptr = -1 (0xFFFFFFFF), len = 1: outside linear memory.
+        auto module = module_calling_log({0x7f}, {1});
+        assert(runtime.load_module_bytes(module.data(), module.size()));
+        assert(!runtime.call_function("on_request"));
+        assert(!logged);
+        assert(runtime.last_error().find("outside linear memory") != std::string::npos);
+    }
+
+    // A guest string larger than the host-string limit is rejected before it is
+    // materialised, so a plugin cannot hand its whole memory to the host.
+    {
+        js::WasmInterpreter runtime(8 * 1024 * 1024, std::chrono::milliseconds{50});
+        bool logged = false;
+        js::PluginHostFunctions host;
+        host.log_info = [&logged](const std::string&) { logged = true; };
+        runtime.set_host_functions(host);
+        // ptr = 0, len = 0xFFFFFFFF.
+        auto module = module_calling_log({0}, {0x7f});
+        assert(runtime.load_module_bytes(module.data(), module.size()));
+        assert(!runtime.call_function("on_request"));
+        assert(!logged);
+        assert(runtime.last_error().find("limit") != std::string::npos);
+    }
+
+    // Non-canonical LEB128 must be rejected: the specification only allows the
+    // minimal encoding, and accepting padded forms would let two different
+    // byte strings describe the same module.
+    {
+        js::WasmInterpreter runtime;
+        // i32.const 0 written as 0x80 0x00 (two bytes instead of one).
+        auto module = module_with_function({0x41, 0x80, 0x00, 0x0b});
+        assert(!runtime.load_module_bytes(module.data(), module.size()));
+        assert(!runtime.last_error().empty());
+    }
+    {
+        js::WasmInterpreter runtime;
+        // Five-byte i32.const whose last byte is not a sign extension.
+        auto module = module_with_function(
+            {0x41, 0x80, 0x80, 0x80, 0x80, 0x1f, 0x0b});
+        assert(!runtime.load_module_bytes(module.data(), module.size()));
+        assert(!runtime.last_error().empty());
+    }
+    {
+        js::WasmInterpreter runtime;
+        // Type section count 1 encoded as 0x81 0x00.
+        std::vector<uint8_t> module{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+        append_section(module, 1, {0x81, 0x00, 0x60, 0, 1, 0x7f});
+        assert(!runtime.load_module_bytes(module.data(), module.size()));
+        assert(runtime.last_error().find("type section") != std::string::npos);
+    }
+
+    // The plugin list is shared between worker threads: reading it while a
+    // plugin is loaded or unloaded must not be a data race (ThreadSanitizer).
+    {
+        auto module = module_with_status_import();
+        const auto path = std::filesystem::temp_directory_path() /
+                          "justserver-test-plugin-mt.wasm";
+        {
+            std::ofstream file(path, std::ios::binary);
+            file.write(reinterpret_cast<const char*>(module.data()),
+                       static_cast<std::streamsize>(module.size()));
+        }
+        js::PluginManager manager;
+        // Bounded iteration counts keep the test fast under the sanitizers
+        // while still interleaving readers with the loader.
+        std::vector<std::thread> readers;
+        for (int i = 0; i < 3; ++i) {
+            readers.emplace_back([&manager] {
+                js::HttpRequest request;
+                request.method_str = "GET";
+                request.uri = "/";
+                js::HttpResponse response;
+                for (int j = 0; j < 200; ++j) {
+                    (void)manager.plugin_count();
+                    (void)manager.has_plugins_for(js::PluginHook::ON_REQUEST);
+                    (void)manager.list_plugins();
+                    (void)manager.execute_hook(js::PluginHook::ON_REQUEST, request,
+                                               response, "127.0.0.1");
+                }
+            });
+        }
+        for (int i = 0; i < 10; ++i) {
+            assert(manager.load_plugin(path.string()));
+            (void)manager.unload_plugin(path.stem().string());
+        }
+        for (auto& thread : readers) thread.join();
+        std::filesystem::remove(path);
+    }
+
+    // Opcodes the interpreter does not implement must be rejected while the
+    // control-flow targets are computed: otherwise the scanner would decode
+    // their immediates as opcodes and produce jumps into the middle of an
+    // instruction.
+    {
+        js::WasmInterpreter runtime;
+        auto module = module_with_function({0xfc, 0x00, 0x41, 0, 0x0b});
+        assert(!runtime.load_module_bytes(module.data(), module.size()));
+        assert(runtime.last_error().find("malformed instruction immediate") !=
+               std::string::npos);
     }
 
     std::cout << "  [PASS] built-in WebAssembly interpreter\n";

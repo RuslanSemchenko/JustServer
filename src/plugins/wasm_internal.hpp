@@ -1,0 +1,237 @@
+#pragma once
+
+// Internal definitions shared by the WebAssembly interpreter translation
+// units (wasm_decoder.cpp, wasm_exec.cpp, wasm_host.cpp,
+// wasm_interpreter.cpp). This header is not part of the public API.
+
+#include "plugins/wasm_interpreter.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace js {
+
+constexpr uint32_t WASM_PAGE_SIZE = 65536;
+constexpr uint32_t MAX_WASM32_PAGES = 65536;
+constexpr uint32_t MAX_FUNCTIONS = 10000;
+constexpr uint32_t MAX_LOCALS = 100000;
+constexpr uint32_t MAX_TYPE_VALUES = 100000;
+constexpr size_t MAX_CONTROL_DEPTH = 1024;
+constexpr size_t MAX_MODULE_SIZE = 64 * 1024 * 1024;
+constexpr size_t MAX_VALUE_STACK = 65536;
+constexpr size_t MAX_CALL_DEPTH = 128;
+// Upper bound on a single string handed from the guest to a host function.
+// Without it a plugin could pass its whole linear memory (up to the configured
+// limit) into a header value, a response body or the key-value store.
+constexpr uint32_t MAX_HOST_STRING = 1 * 1024 * 1024;
+
+enum class ValueType : uint8_t { I32 = 0x7f, I64 = 0x7e, F32 = 0x7d, F64 = 0x7c };
+
+struct Value {
+    ValueType type = ValueType::I32;
+    uint64_t bits = 0;
+
+    static Value i32(uint32_t value) { return {ValueType::I32, value}; }
+    static Value i64(uint64_t value) { return {ValueType::I64, value}; }
+    static Value f32(float value) { return {ValueType::F32, std::bit_cast<uint32_t>(value)}; }
+    static Value f64(double value) { return {ValueType::F64, std::bit_cast<uint64_t>(value)}; }
+    uint32_t as_i32() const { return static_cast<uint32_t>(bits); }
+    uint64_t as_i64() const { return bits; }
+    float as_f32() const { return std::bit_cast<float>(static_cast<uint32_t>(bits)); }
+    double as_f64() const { return std::bit_cast<double>(bits); }
+};
+
+struct FunctionType {
+    std::vector<ValueType> params;
+    std::vector<ValueType> results;
+};
+
+struct Import {
+    std::string module;
+    std::string name;
+    uint32_t type_index = 0;
+};
+
+struct FunctionBody {
+    std::vector<ValueType> locals;
+    std::vector<uint8_t> code;
+    // Control-flow targets, computed once when the module is parsed: for every
+    // block/loop/if offset they hold the matching end and the else branch.
+    // Recomputing them per call would allocate 16 bytes per code byte on every
+    // invocation (and on every recursion level).
+    std::vector<size_t> matching;
+    std::vector<size_t> alternate;
+};
+
+struct Export {
+    uint8_t kind = 0;
+    uint32_t index = 0;
+};
+
+class Reader {
+public:
+    explicit Reader(std::span<const uint8_t> bytes, size_t position = 0)
+        : bytes_(bytes), pos_(std::min(position, bytes.size())) {}
+
+    bool empty() const { return pos_ == bytes_.size(); }
+    size_t remaining() const { return bytes_.size() - pos_; }
+    size_t position() const { return pos_; }
+
+    bool byte(uint8_t& value) {
+        if (pos_ >= bytes_.size()) return false;
+        value = bytes_[pos_++];
+        return true;
+    }
+
+    bool bytes(size_t count, std::span<const uint8_t>& value) {
+        if (count > remaining()) return false;
+        value = bytes_.subspan(pos_, count);
+        pos_ += count;
+        return true;
+    }
+
+    // Unsigned LEB128, limited to 32 bits. Only the canonical (minimal)
+    // encoding is accepted: an overlong form such as 0x80 0x00 carries the
+    // same value but is rejected by the specification, and accepting it would
+    // let two different byte strings describe the same module.
+    bool u32(uint32_t& value) {
+        uint64_t result = 0;
+        for (unsigned i = 0; i < 5; ++i) {
+            const unsigned shift = i * 7;
+            uint8_t part = 0;
+            if (!byte(part)) return false;
+            if (shift == 28 && (part & 0xf0) != 0) return false;
+            result |= static_cast<uint64_t>(part & 0x7f) << shift;
+            if ((part & 0x80) == 0) {
+                // A terminating zero byte after at least one continuation byte
+                // only pads the encoding.
+                if (i > 0 && part == 0) return false;
+                value = static_cast<uint32_t>(result);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Signed LEB128. max_bytes selects the target width (5 bytes => 32 bit,
+    // 10 bytes => 64 bit). Like u32 this rejects non-canonical encodings: a
+    // padded form, or a final byte whose spare bits are not a sign extension
+    // of the represented value.
+    bool s64(int64_t& value, unsigned max_bytes = 10) {
+        const unsigned bits = max_bytes >= 10 ? 64u : max_bytes * 7 - 3;
+        uint64_t result = 0;
+        unsigned shift = 0;
+        uint8_t part = 0;
+        uint8_t previous = 0;
+        for (unsigned i = 0; i < max_bytes; ++i) {
+            if (!byte(part)) return false;
+            if (shift < 64) result |= static_cast<uint64_t>(part & 0x7f) << shift;
+            shift += 7;
+            if ((part & 0x80) == 0) {
+                if (i + 1 == max_bytes) {
+                    // Last byte of the fixed width: every bit above the value
+                    // must repeat its sign bit.
+                    const unsigned used = bits - (shift - 7);
+                    const uint8_t spare = static_cast<uint8_t>(0x7f & ~((1u << used) - 1u));
+                    const uint8_t sign = static_cast<uint8_t>(
+                        (part & (1u << (used - 1))) ? spare : 0);
+                    if ((part & spare) != sign) return false;
+                } else if (i > 0 &&
+                           ((part == 0x00 && (previous & 0x40) == 0) ||
+                            (part == 0x7f && (previous & 0x40) != 0))) {
+                    return false;
+                }
+                if (shift < 64 && (part & 0x40)) result |= (~uint64_t{0}) << shift;
+                value = std::bit_cast<int64_t>(result);
+                return true;
+            }
+            previous = part;
+        }
+        return false;
+    }
+
+    bool string(std::string& value) {
+        uint32_t length = 0;
+        std::span<const uint8_t> data;
+        if (!u32(length) || !bytes(length, data)) return false;
+        value.assign(reinterpret_cast<const char*>(data.data()), data.size());
+        return value.find('\0') == std::string::npos;
+    }
+
+private:
+    std::span<const uint8_t> bytes_;
+    size_t pos_ = 0;
+};
+
+struct WasmInterpreter::Impl {
+    size_t max_memory_bytes;
+    std::chrono::milliseconds timeout;
+    std::vector<FunctionType> types;
+    std::vector<Import> imports;
+    std::vector<uint32_t> function_types;
+    std::vector<FunctionBody> bodies;
+    std::unordered_map<std::string, Export> exports;
+    std::vector<uint8_t> memory;
+    uint32_t memory_max_pages = 0;
+    bool has_memory = false;
+    bool module_loaded = false;
+    PluginHostFunctions host;
+    std::string error;
+    std::string module_name = "wasm-module";
+
+    explicit Impl(size_t max_bytes, std::chrono::milliseconds max_time)
+        : max_memory_bytes(std::max<size_t>(WASM_PAGE_SIZE, max_bytes)),
+          timeout(std::max(std::chrono::milliseconds{1}, max_time)) {}
+
+    void fail(std::string message) { error = std::move(message); }
+
+    void reset() {
+        types.clear();
+        imports.clear();
+        function_types.clear();
+        bodies.clear();
+        exports.clear();
+        memory.clear();
+        has_memory = false;
+        module_loaded = false;
+        memory_max_pages = static_cast<uint32_t>(
+            std::min<size_t>(max_memory_bytes / WASM_PAGE_SIZE,
+                            MAX_WASM32_PAGES));
+        module_name = "wasm-module";
+        error.clear();
+    }
+
+    bool load(std::span<const uint8_t> bytes);
+
+    static bool supported_host_import(std::string_view name);
+
+    static bool valid_host_import_type(std::string_view name, const FunctionType& type);
+
+    bool range(uint32_t offset, size_t length) const {
+        return static_cast<size_t>(offset) <= memory.size() &&
+               length <= memory.size() - static_cast<size_t>(offset);
+    }
+
+    std::optional<Value> invoke(uint32_t function_index, std::vector<Value> args,
+                                size_t depth, size_t& fuel,
+                                std::chrono::steady_clock::time_point deadline);
+
+    std::optional<Value> invoke_host(const Import& import, const FunctionType& type,
+                                     const std::vector<Value>& args);
+
+    std::optional<Value> execute(const FunctionBody& body, const FunctionType& type,
+                                 std::vector<Value> locals, size_t depth, size_t& fuel,
+                                 std::chrono::steady_clock::time_point deadline);
+
+    std::optional<Value> call_export(std::string_view name);
+};
+
+} // namespace js

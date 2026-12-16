@@ -1,22 +1,24 @@
-#include "server.hpp"
-#include "logger.hpp"
+#include "core/server.hpp"
+#include "core/logger.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <iostream>
 #include <thread>
 
-static js::Server* g_server = nullptr;
+// Only async-signal-safe work happens in the handler: it sets a flag that the
+// signal watcher thread below picks up. Logging, allocation and the server
+// methods (mutexes, condition variables) must never run in signal context.
+static volatile sig_atomic_t g_stop_requested = 0;
+static volatile sig_atomic_t g_reload_requested = 0;
 
 static void signal_handler(int sig) {
-    if (!g_server) return;
-
     if (sig == SIGHUP) {
-        LOG_INFO("SIGHUP received: requesting hot config reload...");
-        g_server->reload_config();
+        g_reload_requested = 1;
     } else {
-        LOG_INFO("Received signal " + std::to_string(sig) + ", shutting down...");
-        g_server->stop();
+        g_stop_requested = 1;
     }
 }
 
@@ -92,13 +94,35 @@ int main(int argc, char* argv[]) {
 
     // Create and start server
     js::Server server(std::move(config), config_file);
-    g_server = &server;
 
-    if (!server.start()) {
+    // Signal watcher: translates the flags set by the handler into real work
+    // in normal (async-signal-unsafe is fine) context.
+    std::atomic<bool> watcher_running{true};
+    std::thread watcher([&server, &watcher_running] {
+        while (watcher_running.load(std::memory_order_relaxed)) {
+            if (g_reload_requested) {
+                g_reload_requested = 0;
+                LOG_INFO("SIGHUP received: requesting hot config reload...");
+                server.reload_config();
+            }
+            if (g_stop_requested) {
+                g_stop_requested = 0;
+                LOG_INFO("Termination signal received, shutting down...");
+                server.stop();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    });
+
+    const bool started = server.start();
+
+    watcher_running.store(false, std::memory_order_relaxed);
+    watcher.join();
+
+    if (!started) {
         LOG_ERROR("Server failed to start");
         return 1;
     }
 
-    g_server = nullptr;
     return 0;
 }

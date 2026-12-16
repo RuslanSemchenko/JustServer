@@ -1,5 +1,5 @@
-#include "grpc_handler.hpp"
-#include "compression.hpp"
+#include "http/grpc_handler.hpp"
+#include "http/compression.hpp"
 #include <iostream>
 #include <functional>
 #include <cstring>

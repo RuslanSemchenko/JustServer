@@ -1,4 +1,4 @@
-#include "load_balancer.hpp"
+#include "net/load_balancer.hpp"
 #include <cassert>
 #include <iostream>
 

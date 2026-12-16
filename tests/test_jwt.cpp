@@ -1,4 +1,4 @@
-#include "jwt_validator.hpp"
+#include "security/jwt_validator.hpp"
 #include <cassert>
 #include <iostream>
 #include <openssl/hmac.h>

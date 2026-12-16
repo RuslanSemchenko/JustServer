@@ -52,6 +52,7 @@ extern void run_acme_tests();
 extern void run_tls_tests();
 extern void run_http3_tests();
 extern void run_stream_tests();
+extern void run_reload_tests();
 
 int main() {
     int passed = 0;
@@ -94,6 +95,7 @@ int main() {
     try { run_tls_tests(); } catch (const std::exception& e) { std::cerr << "TLS tests EXCEPTION: " << e.what() << "\n"; failed++; }
     try { run_http3_tests(); } catch (const std::exception& e) { std::cerr << "HTTP/3 tests EXCEPTION: " << e.what() << "\n"; failed++; }
     try { run_stream_tests(); } catch (const std::exception& e) { std::cerr << "Stream tests EXCEPTION: " << e.what() << "\n"; failed++; }
+    try { run_reload_tests(); } catch (const std::exception& e) { std::cerr << "Reload tests EXCEPTION: " << e.what() << "\n"; failed++; }
 
     return failed > 0 ? EXIT_FAILURE : EXIT_SUCCESS;
 }

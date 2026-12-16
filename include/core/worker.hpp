@@ -1,0 +1,89 @@
+#pragma once
+
+#include "core/config.hpp"
+#include "net/tls_context.hpp"
+#include "http/http_parser.hpp"
+#include "http/http2.hpp"
+#include "http/websocket.hpp"
+#include "http/grpc_handler.hpp"
+#include "security/waf.hpp"
+#include "security/ddos_guard.hpp"
+#include "http/file_handler.hpp"
+#include "net/fastcgi_client.hpp"
+#include "core/metrics.hpp"
+#include "security/anti_bot.hpp"
+#include "plugins/wasm_plugin.hpp"
+
+#include <functional>
+#include <string>
+#include <openssl/ssl.h>
+
+namespace js {
+
+class Worker {
+public:
+    // runtime may be null; in that case the (immutable) values from config are
+    // used. When it is set, the reloadable limits are read from it so that a
+    // SIGHUP reload never races with request handling.
+    Worker(const Config& config, TLSContext* tls, WAF* waf,
+           DDoSGuard* ddos, FileHandler* file_handler, FastCGIClient* fcgi,
+           GeoIPFilter* geoip_filter = nullptr, PluginManager* plugin_manager = nullptr,
+           const RuntimeConfig* runtime = nullptr);
+
+    // Handle an accepted connection
+    void handle_connection(int client_fd, const std::string& client_ip);
+    HttpResponse handle_http3_request(const HttpRequest& req, const std::string& client_ip);
+
+private:
+    // Read full request with timeout
+    bool read_request(SSL* ssl, int fd, HttpParser& parser);
+    bool read_request_plain(int fd, HttpParser& parser);
+
+    // Send response
+    void send_response(SSL* ssl, int fd, const HttpResponse& resp);
+    void send_response_plain(int fd, const HttpResponse& resp);
+
+    // Zero-copy sendfile for plain connections
+    bool try_sendfile(int client_fd, const HttpRequest& req);
+
+    // Route request to appropriate handler
+    HttpResponse route_request(const HttpRequest& req, const std::string& client_ip = "");
+    HttpResponse process_request(const HttpRequest& req, const std::string& client_ip,
+                                 GrpcHandler& grpc);
+
+    // Apply security headers to response
+    void apply_security_headers(HttpResponse& resp) const;
+
+    // Handle HTTP/2 connection
+    void handle_h2_connection(SSL* ssl, int client_fd, const std::string& client_ip);
+
+    // Handle WebSocket upgrade
+    void handle_websocket(SSL* ssl, int client_fd, const std::string& client_ip,
+                          const HttpRequest& req);
+
+    // Check if request is for a PHP file
+    bool is_php_request(std::string_view path) const;
+
+    // Reloadable limits (read through the atomic RuntimeConfig when available)
+    bool waf_enabled() const {
+        return runtime_ ? runtime_->waf_enabled() : config_.waf_enabled;
+    }
+    int header_read_timeout_ms() const {
+        return runtime_ ? runtime_->header_read_timeout_ms() : config_.header_read_timeout_ms;
+    }
+    int max_request_size() const {
+        return runtime_ ? runtime_->max_request_size() : config_.max_request_size;
+    }
+
+    const Config& config_;
+    TLSContext* tls_;
+    WAF* waf_;
+    DDoSGuard* ddos_;
+    FileHandler* file_handler_;
+    FastCGIClient* fcgi_;
+    GeoIPFilter* geoip_filter_;
+    PluginManager* plugin_manager_;
+    const RuntimeConfig* runtime_;
+};
+
+} // namespace js

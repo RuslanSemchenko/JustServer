@@ -2,7 +2,7 @@
 // Build with: cmake -DBUILD_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ ..
 // Run: ./fuzz_waf -max_len=4096
 
-#include "waf.hpp"
+#include "security/waf.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <string>

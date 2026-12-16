@@ -37,7 +37,7 @@ jobs:
       - name: Configure
         run: >-
           cmake -S . -B build-fuzz
-          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_CXX_COMPILER=clang++-23
           -DCMAKE_BUILD_TYPE=Debug
           -DBUILD_TESTS=OFF
           -DBUILD_FUZZ=ON
@@ -75,10 +75,18 @@ jobs:
             elif [[ "$target" == "fastcgi" || "$target" == "http3" ]]; then
               max_len=65536
             fi
+            seeds=()
+            [[ -d "fuzz/corpus/${target}" ]] && seeds+=("fuzz/corpus/${target}")
+            dict=()
+            [[ -f "fuzz/${target}.dict" ]] && dict+=("-dict=fuzz/${target}.dict")
+
             echo "Running fuzz_${target} for ${FUZZ_SECONDS}s"
             timeout --signal=INT "$((FUZZ_SECONDS + 30))" \
               "./build-fuzz/fuzz_${target}" \
               "-max_total_time=${FUZZ_SECONDS}" \
               "-max_len=${max_len}" \
-              -print_final_stats=1
+              -rss_limit_mb=2560 \
+              -timeout=25 \
+              -print_final_stats=1 \
+              "${dict[@]}" "${seeds[@]}"
           done

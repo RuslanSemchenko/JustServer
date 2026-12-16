@@ -2,9 +2,9 @@
 // Fuzzes the HTTP/3 connection by feeding malformed QUIC UDP packets.
 // Tests resilience against corrupted QUIC frames and HTTP/3 streams.
 
-#include "http3.hpp"
-#include "http_parser.hpp"
-#include "logger.hpp"
+#include "http/http3.hpp"
+#include "http/http_parser.hpp"
+#include "core/logger.hpp"
 
 #include <cstdint>
 #include <cstring>

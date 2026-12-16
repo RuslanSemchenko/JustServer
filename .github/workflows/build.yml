@@ -21,7 +21,7 @@ jobs:
       - name: Configure
         run: >-
           cmake -S . -B build
-          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_CXX_COMPILER=clang++-23
           -DCMAKE_BUILD_TYPE=Release
           -DBUILD_TESTS=OFF
           -DBUILD_FUZZ=OFF

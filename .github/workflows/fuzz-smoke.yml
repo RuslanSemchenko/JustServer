@@ -1,0 +1,98 @@
+name: Fuzz smoke
+
+# Continuous (short) fuzzing: a quick smoke run on every push/PR so that a
+# regression in a parser is caught immediately, plus a longer nightly run with
+# a cached corpus. The manual, long-running Fuzz workflow stays separate.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: libFuzzer smoke run (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build-fuzz
+          -DCMAKE_CXX_COMPILER=clang++-23
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTS=OFF
+          -DBUILD_FUZZ=ON
+
+      - name: Build fuzzers
+        run: cmake --build build-fuzz --parallel "$(nproc)"
+
+      - name: Restore fuzzing corpus
+        uses: actions/cache@v4
+        with:
+          path: .fuzz-corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+
+      - name: Run fuzzers
+        env:
+          # Nightly runs get a much larger budget than per-push smoke runs.
+          FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '600' || '60' }}
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        shell: bash
+        run: |
+          set -u
+          status=0
+          mkdir -p .fuzz-corpus
+          for target in wasm http_parser http2 waf jwt fastcgi http3; do
+            max_len=16384
+            case "$target" in
+              http_parser|waf) max_len=8192 ;;
+              fastcgi|http3) max_len=65536 ;;
+            esac
+
+            corpus=".fuzz-corpus/${target}"
+            mkdir -p "$corpus"
+            seeds=()
+            [[ -d "fuzz/corpus/${target}" ]] && seeds+=("fuzz/corpus/${target}")
+            dict=()
+            [[ -f "fuzz/${target}.dict" ]] && dict+=("-dict=fuzz/${target}.dict")
+
+            echo "::group::fuzz_${target} (${FUZZ_SECONDS}s)"
+            if ! timeout --signal=INT "$((FUZZ_SECONDS + 120))" \
+                 "./build-fuzz/fuzz_${target}" \
+                 "-max_total_time=${FUZZ_SECONDS}" \
+                 "-max_len=${max_len}" \
+                 -rss_limit_mb=2560 \
+                 -timeout=25 \
+                 -print_final_stats=1 \
+                 "${dict[@]}" \
+                 "$corpus" "${seeds[@]}"; then
+              echo "fuzz_${target} reported a failure"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$status"
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: |
+            crash-*
+            leak-*
+            timeout-*
+            oom-*
+          if-no-files-found: ignore

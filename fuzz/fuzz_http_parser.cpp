@@ -2,7 +2,7 @@
 // Build with: cmake -DBUILD_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ ..
 // Run: ./fuzz_http_parser -max_len=8192
 
-#include "http_parser.hpp"
+#include "http/http_parser.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <span>

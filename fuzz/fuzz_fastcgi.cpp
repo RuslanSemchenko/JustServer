@@ -2,9 +2,9 @@
 // Fuzzes the FastCGI response parsing by simulating a malicious backend
 // that sends corrupted FastCGI protocol data through a socketpair.
 
-#include "fastcgi_client.hpp"
-#include "http_parser.hpp"
-#include "logger.hpp"
+#include "net/fastcgi_client.hpp"
+#include "http/http_parser.hpp"
+#include "core/logger.hpp"
 
 #include <cstdint>
 #include <cstring>

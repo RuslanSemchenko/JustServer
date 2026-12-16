@@ -6,26 +6,42 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Enforce Clang 18+ compiler (Zero Policy Warning: -Werror)
+# Enforce Clang 23+ compiler (Zero Policy Warning: -Werror)
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    message(FATAL_ERROR "JustServer requires Clang 22+. Current compiler: ${CMAKE_CXX_COMPILER_ID}. "
-                        "Use: cmake -DCMAKE_CXX_COMPILER=clang++ ..")
+    message(FATAL_ERROR "JustServer requires Clang 23+. Current compiler: ${CMAKE_CXX_COMPILER_ID}. "
+                        "Use: cmake -DCMAKE_CXX_COMPILER=clang++-23 ..")
 endif()
-if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "18.0")
-    message(FATAL_ERROR "JustServer requires Clang 22+. Found: ${CMAKE_CXX_COMPILER_VERSION}. "
-                        "Get LLVM from https://github.com/llvm/llvm-project/releases")
+if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "23.0")
+    message(FATAL_ERROR "JustServer requires Clang 23+. Found: ${CMAKE_CXX_COMPILER_VERSION}. "
+                        "Get LLVM 23 from "
+                        "https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.0")
 endif()
 
 # Strict warnings
-add_compile_options(-Wall -Wextra -Wpedantic -Werror -Wno-error=unused-parameter)
+add_compile_options(-Wall -Wextra -Wpedantic -Werror)
 
 # ===== Sanitizer build =====
 # Must be declared before any target so the flags apply to every target.
 option(SANITIZE "Enable AddressSanitizer + UBSan" OFF)
+option(SANITIZE_THREAD "Enable ThreadSanitizer (mutually exclusive with SANITIZE)" OFF)
+option(COVERAGE "Enable source-based coverage instrumentation" OFF)
+if(SANITIZE AND SANITIZE_THREAD)
+    message(FATAL_ERROR "SANITIZE and SANITIZE_THREAD cannot be enabled together.")
+endif()
 if(SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
     add_link_options(-fsanitize=address,undefined)
     message(STATUS "AddressSanitizer + UBSan enabled")
+endif()
+if(SANITIZE_THREAD)
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=thread)
+    message(STATUS "ThreadSanitizer enabled")
+endif()
+if(COVERAGE)
+    add_compile_options(-fprofile-instr-generate -fcoverage-mapping -g)
+    add_link_options(-fprofile-instr-generate -fcoverage-mapping)
+    message(STATUS "Source-based coverage enabled")
 endif()
 
 # Use mold or lld linker if available
@@ -156,50 +172,59 @@ endif()
 # which is shared by the server binary and the unit tests)
 set(JS_CORE_SOURCES
     # Original sources
-    src/server.cpp
-    src/worker.cpp
-    src/tls_context.cpp
-    src/http_parser.cpp
-    src/waf.cpp
-    src/ddos_guard.cpp
-    src/file_handler.cpp
-    src/fastcgi_client.cpp
-    src/config.cpp
-    src/logger.cpp
-    src/metrics.cpp
-    src/unicode.cpp
-    src/http2.cpp
-    src/websocket.cpp
-    src/grpc_handler.cpp
+    src/core/server.cpp
+    src/core/worker.cpp
+    src/net/tls_context.cpp
+    src/http/http_parser.cpp
+    src/security/waf.cpp
+    src/security/ddos_guard.cpp
+    src/http/file_handler.cpp
+    src/net/fastcgi_client.cpp
+    src/core/config.cpp
+    src/core/logger.cpp
+    src/core/metrics.cpp
+    src/core/unicode.cpp
+    src/http/http2_frames.cpp
+    src/http/http2_hpack.cpp
+    src/http/http2_session.cpp
+    src/http/websocket.cpp
+    src/http/grpc_handler.cpp
 
     # Stage 1: Core & I/O
-    src/stream.cpp
-    src/io_uring_loop.cpp
+    src/net/stream.cpp
+    src/net/io_uring_loop.cpp
 
     # Stage 2: Transport & Crypto
-    src/compression.cpp
-    src/http_client.cpp
-    src/acme_client.cpp
+    src/http/compression.cpp
+    src/net/http_client.cpp
+    src/security/acme_client.cpp
+    src/security/acme_jose.cpp
+    src/security/acme_protocol.cpp
 
     # Stage 3: Gateway & Balancer
-    src/load_balancer.cpp
-    src/cache.cpp
-    src/proxy.cpp
-    src/tracing.cpp
+    src/net/load_balancer.cpp
+    src/http/cache.cpp
+    src/net/proxy.cpp
+    src/core/tracing.cpp
 
     # Stage 4: WAF 2.0 / Zero Trust
-    src/jwt_validator.cpp
+    src/security/jwt_validator.cpp
 
     # Stage 5: Anti-Bot
-    src/anti_bot.cpp
-    src/mmdb_reader.cpp
+    src/security/anti_bot.cpp
+    src/security/mmdb_reader.cpp
 
     # HTTP/3 & QUIC
-    src/http3.cpp
+    src/http/http3.cpp
+    src/http/http3_callbacks.cpp
+    src/http/http3_tls.cpp
 
     # Stage 6: WASM Plugins
-    src/wasm_interpreter.cpp
-    src/wasm_plugin.cpp
+    src/plugins/wasm_interpreter.cpp
+    src/plugins/wasm_decoder.cpp
+    src/plugins/wasm_exec.cpp
+    src/plugins/wasm_host.cpp
+    src/plugins/wasm_plugin.cpp
 )
 
 set(JS_INCLUDE_DIRS
@@ -271,6 +296,7 @@ if(BUILD_TESTS)
         tests/test_acme.cpp
         tests/test_http3.cpp
         tests/test_stream.cpp
+        tests/test_reload.cpp
     )
 
     # Tests use assert() which is no-op in Release, causing unused variable warnings
@@ -286,33 +312,38 @@ endif()
 # ===== Fuzz targets =====
 option(BUILD_FUZZ "Build fuzz testing targets (requires Clang with libFuzzer)" OFF)
 if(BUILD_FUZZ)
-    add_compile_options(-fsanitize=fuzzer-no-link,address -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=fuzzer,address)
+    # UBSan is enabled together with ASan: the WASM interpreter and the other
+    # parsers must stay free of undefined behaviour on untrusted input.
+    add_compile_options(-fsanitize=fuzzer-no-link,address,undefined
+                        -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=fuzzer,address,undefined)
 
     add_executable(fuzz_http_parser
         fuzz/fuzz_http_parser.cpp
-        src/http_parser.cpp
-        src/logger.cpp
+        src/http/http_parser.cpp
+        src/core/logger.cpp
     )
     target_include_directories(fuzz_http_parser PRIVATE ${CMAKE_SOURCE_DIR}/include ${OPENSSL_INCLUDE_DIR} ${RE2_INCLUDE_DIRS})
     target_link_libraries(fuzz_http_parser PRIVATE ${RE2_LIBRARIES} Threads::Threads)
 
     add_executable(fuzz_http2
         fuzz/fuzz_http2.cpp
-        src/http2.cpp
-        src/http_parser.cpp
-        src/logger.cpp
-        src/metrics.cpp
+        src/http/http2_frames.cpp
+        src/http/http2_hpack.cpp
+        src/http/http2_session.cpp
+        src/http/http_parser.cpp
+        src/core/logger.cpp
+        src/core/metrics.cpp
     )
     target_include_directories(fuzz_http2 PRIVATE ${CMAKE_SOURCE_DIR}/include ${OPENSSL_INCLUDE_DIR} ${RE2_INCLUDE_DIRS})
     target_link_libraries(fuzz_http2 PRIVATE OpenSSL::SSL OpenSSL::Crypto ${RE2_LIBRARIES} Threads::Threads)
 
     add_executable(fuzz_waf
         fuzz/fuzz_waf.cpp
-        src/waf.cpp
-        src/unicode.cpp
-        src/http_parser.cpp
-        src/logger.cpp
+        src/security/waf.cpp
+        src/core/unicode.cpp
+        src/http/http_parser.cpp
+        src/core/logger.cpp
     )
     target_include_directories(fuzz_waf PRIVATE ${CMAKE_SOURCE_DIR}/include ${OPENSSL_INCLUDE_DIR} ${RE2_INCLUDE_DIRS})
     target_link_libraries(fuzz_waf PRIVATE ${RE2_LIBRARIES} Threads::Threads)
@@ -320,8 +351,8 @@ if(BUILD_FUZZ)
     # JWT validator fuzzer -- tests the state-machine JSON parser
     add_executable(fuzz_jwt
         fuzz/fuzz_jwt.cpp
-        src/jwt_validator.cpp
-        src/logger.cpp
+        src/security/jwt_validator.cpp
+        src/core/logger.cpp
     )
     target_include_directories(fuzz_jwt PRIVATE ${CMAKE_SOURCE_DIR}/include ${OPENSSL_INCLUDE_DIR})
     target_link_libraries(fuzz_jwt PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
@@ -329,9 +360,9 @@ if(BUILD_FUZZ)
     # FastCGI protocol fuzzer -- tests response parsing robustness
     add_executable(fuzz_fastcgi
         fuzz/fuzz_fastcgi.cpp
-        src/fastcgi_client.cpp
-        src/http_parser.cpp
-        src/logger.cpp
+        src/net/fastcgi_client.cpp
+        src/http/http_parser.cpp
+        src/core/logger.cpp
     )
     target_include_directories(fuzz_fastcgi PRIVATE ${CMAKE_SOURCE_DIR}/include ${OPENSSL_INCLUDE_DIR} ${RE2_INCLUDE_DIRS})
     target_link_libraries(fuzz_fastcgi PRIVATE ${RE2_LIBRARIES} Threads::Threads)
@@ -339,11 +370,13 @@ if(BUILD_FUZZ)
     # HTTP/3 QUIC fuzzer -- tests QUIC frame/stream parsing
     add_executable(fuzz_http3
         fuzz/fuzz_http3.cpp
-        src/http3.cpp
-        src/http_parser.cpp
-        src/stream.cpp
-        src/logger.cpp
-        src/metrics.cpp
+        src/http/http3.cpp
+        src/http/http3_callbacks.cpp
+        src/http/http3_tls.cpp
+        src/http/http_parser.cpp
+        src/net/stream.cpp
+        src/core/logger.cpp
+        src/core/metrics.cpp
     )
     target_include_directories(fuzz_http3 PRIVATE
         ${CMAKE_SOURCE_DIR}/include ${OPENSSL_INCLUDE_DIR} ${RE2_INCLUDE_DIRS}
@@ -358,10 +391,13 @@ if(BUILD_FUZZ)
     # WASM interpreter fuzzer -- tests the module decoder/validator and the sandbox
     add_executable(fuzz_wasm
         fuzz/fuzz_wasm.cpp
-        src/wasm_interpreter.cpp
-        src/wasm_plugin.cpp
-        src/http_parser.cpp
-        src/logger.cpp
+        src/plugins/wasm_interpreter.cpp
+        src/plugins/wasm_decoder.cpp
+        src/plugins/wasm_exec.cpp
+        src/plugins/wasm_host.cpp
+        src/plugins/wasm_plugin.cpp
+        src/http/http_parser.cpp
+        src/core/logger.cpp
     )
     target_include_directories(fuzz_wasm PRIVATE ${CMAKE_SOURCE_DIR}/include ${OPENSSL_INCLUDE_DIR})
     target_link_libraries(fuzz_wasm PRIVATE Threads::Threads)

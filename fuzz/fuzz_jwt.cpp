@@ -2,7 +2,7 @@
 // Fuzzes the JWT JSON parser, base64url decoder, and token validation pipeline.
 // Targets the state-machine JSON parser to find crashes, hangs, or memory issues.
 
-#include "jwt_validator.hpp"
+#include "security/jwt_validator.hpp"
 
 #include <cstdint>
 #include <cstring>

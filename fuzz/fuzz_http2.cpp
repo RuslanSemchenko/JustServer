@@ -2,7 +2,7 @@
 // Build with: cmake -DBUILD_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ ..
 // Run: ./fuzz_http2 -max_len=16384
 
-#include "http2.hpp"
+#include "http/http2.hpp"
 #include <cstdint>
 #include <cstddef>
 #include <span>

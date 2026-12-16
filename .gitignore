@@ -20,6 +20,13 @@ cmake-build-*/
 # Binary
 justserver
 
+# Fuzzing working corpus and findings (seed corpora under fuzz/corpus are tracked)
+.fuzz-corpus/
+crash-*
+leak-*
+timeout-*
+oom-*
+
 # OS files
 .DS_Store
 Thumbs.db

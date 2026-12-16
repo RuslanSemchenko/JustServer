@@ -21,7 +21,7 @@ jobs:
       - name: Configure
         run: >-
           cmake -S . -B build
-          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_CXX_COMPILER=clang++-23
           -DCMAKE_BUILD_TYPE=Debug
           -DBUILD_TESTS=ON
           -DBUILD_FUZZ=OFF
@@ -35,3 +35,70 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+
+  tsan:
+    name: Unit tests (ThreadSanitizer)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build-tsan
+          -DCMAKE_CXX_COMPILER=clang++-23
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTS=ON
+          -DBUILD_FUZZ=OFF
+          -DSANITIZE_THREAD=ON
+
+      - name: Build tests
+        run: cmake --build build-tsan --target justserver_tests --parallel "$(nproc)"
+
+      - name: Run tests
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: ctest --test-dir build-tsan --output-on-failure
+
+  coverage:
+    name: Coverage report
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build-cov
+          -DCMAKE_CXX_COMPILER=clang++-23
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTS=ON
+          -DBUILD_FUZZ=OFF
+          -DCOVERAGE=ON
+
+      - name: Build tests
+        run: cmake --build build-cov --target justserver_tests --parallel "$(nproc)"
+
+      - name: Run tests and generate report
+        run: |
+          # llvm-profdata / llvm-cov ship next to the pinned clang++-23.
+          LLVM_BIN=$(dirname "$(readlink -f "$(command -v clang++-23)")")
+          cd build-cov
+          LLVM_PROFILE_FILE="$PWD/justserver.profraw" ./justserver_tests
+          "$LLVM_BIN/llvm-profdata" merge -sparse justserver.profraw -o justserver.profdata
+          "$LLVM_BIN/llvm-cov" report ./justserver_tests \
+            -instr-profile=justserver.profdata \
+            -ignore-filename-regex='(tests|fuzz)/' | tee coverage-summary.txt
+          "$LLVM_BIN/llvm-cov" show ./justserver_tests \
+            -instr-profile=justserver.profdata \
+            -ignore-filename-regex='(tests|fuzz)/' \
+            -format=html -output-dir=coverage-html
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            build-cov/coverage-summary.txt
+            build-cov/coverage-html
+          retention-days: 14

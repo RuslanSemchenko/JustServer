@@ -38,7 +38,7 @@ cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++-23 -DBUILD_FUZZ=ON -DBUILD
 
 ## Layout
 
-- `include/*.hpp`, `src/*.cpp`: one module per pair (waf, http_parser, http2, http3, jwt_validator, proxy, load_balancer, cache, acme_client, wasm_interpreter, ...). Everything lives in `namespace js`.
+- `include/<area>/*.hpp`, `src/<area>/*.cpp`: mirrored trees with one module per pair, grouped into `core/` (server, worker, config, logger, metrics, tracing, unicode, arena_allocator), `net/` (stream, io_uring_loop, tls_context, http_client, proxy, load_balancer, fastcgi_client), `http/` (http_parser, http2, http3, websocket, grpc_handler, compression, cache, file_handler), `security/` (waf, ddos_guard, anti_bot, jwt_validator, acme_client, mmdb_reader) and `plugins/` (wasm_interpreter, wasm_plugin). Headers are included with the area prefix: `#include "http/http_parser.hpp"`. Everything lives in `namespace js`.
 - `src/main.cpp`: CLI + signals only. All other sources are built into the static library `justserver_core` (list in `JS_CORE_SOURCES` in `CMakeLists.txt`).
 - `tests/`: unit tests with a tiny in-repo framework (`tests/test_main.cpp`: `TEST`, `ASSERT_TRUE/FALSE/EQ`, some suites expose `run_*_tests()` declared there). `assert()` stays active in tests (`-UNDEBUG`).
 - `fuzz/`: libFuzzer targets for http_parser, http2, http3, waf, jwt, fastcgi, wasm.
@@ -56,7 +56,7 @@ cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++-23 -DBUILD_FUZZ=ON -DBUILD
 
 - **New source file**: add it to `JS_CORE_SOURCES` in `CMakeLists.txt`.
 - **New test file**: add it to the `justserver_tests` target in `CMakeLists.txt` and wire it into `tests/test_main.cpp`.
-- **New config key**: add the field with a safe default in `include/config.hpp`, parse it in `src/config.cpp` (with range validation), document it in `config/justserver.conf` and `README.md`, and add a test in `tests/test_config.cpp`. If it must be hot-reloadable (SIGHUP), handle it in `Server` reload code explicitly.
+- **New config key**: add the field with a safe default in `include/core/config.hpp`, parse it in `src/core/config.cpp` (with range validation), document it in `config/justserver.conf` and `README.md`, and add a test in `tests/test_config.cpp`. If it must be hot-reloadable (SIGHUP), handle it in `Server` reload code explicitly.
 - **New parser or protocol code**: add or extend a fuzz target in `fuzz/` and register it in `CMakeLists.txt` and `fuzz.yml`.
 
 ## Security-critical areas (extra care, tests required)
@@ -85,7 +85,7 @@ Anything here that reads untrusted bytes must bound every length, offset and cou
 - Build with Clang 23 with zero warnings and run the ASan+UBSan unit tests before reporting a task as done.
 - Add or update tests for every behavior change and every bug fix (a regression test that fails before the fix).
 - Validate all untrusted input: bounds, size limits, encoding. Fail closed.
-- Keep `README.md`, `config/justserver.conf` and `include/config.hpp` consistent with each other.
+- Keep `README.md`, `config/justserver.conf` and `include/core/config.hpp` consistent with each other.
 - Say plainly what you could not build, run or verify.
 - Write commit messages in English, imperative mood, one logical change per commit.
 

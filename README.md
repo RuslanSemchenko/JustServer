@@ -77,6 +77,9 @@ A high-performance C++20 web server for Linux with built-in security: DDoS prote
 
 ### GitHub Actions
 - Build and unit-test workflows run automatically for pushes and pull requests to `main`, and can also be started manually from the Actions tab
+- Every workflow pins `clang++-23` and fails early if the toolchain reports another major version
+- The **Tests** workflow runs three jobs: unit tests under ASan+UBSan, the same tests under ThreadSanitizer, and a `llvm-cov` coverage run whose HTML report is uploaded as an artifact
+- The **Fuzz smoke** workflow runs the libFuzzer targets automatically: 60s per target on every push/PR and 600s per target nightly, with the corpus cached between runs and crashes uploaded as artifacts
 - The separate **Fuzz** workflow is manual: select a fuzzer (or all targets) and the time budget per target
 
 ### Brotli & Zstd Compression
@@ -119,7 +122,9 @@ A high-performance C++20 web server for Linux with built-in security: DDoS prote
 - **GeoIP country filtering** - country blocking with MaxMind GeoLite2/GeoIP2 `.mmdb` databases
 
 ### WASM Plugin System
+- **Experimental and disabled by default.** The interpreter is written in-tree and executes untrusted guest code, so treat it as the least mature subsystem here.
 - Built-in sandboxed interpreter for a documented WebAssembly MVP subset; no Wasmtime/Wasmer runtime dependency
+- Module bytes are validated strictly: canonical LEB128 only, bounded section/vector counts, and a rejected module never reaches execution
 - Exported hooks: `on_request`, `on_response`, `on_route`, `on_auth`, `on_log`
 - Linear-memory limits, bounds-checked memory access, call-depth limit, and per-hook instruction/time budgets
 - `env`/`justserver` host imports for request/response data, logging, and the shared key-value store
@@ -150,7 +155,7 @@ Plugins are disabled by default. Configure `wasm_enabled = true`,
 
 ### Requirements
 - Linux (kernel 5.10+ for io_uring)
-- Clang 22+ (zero warnings policy: `-Wall -Wextra -Wpedantic -Werror`)
+- [Clang 23](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.0) (zero warnings policy: `-Wall -Wextra -Wpedantic -Werror`)
 - CMake 3.20+
 - OpenSSL 3.x, RE2, liburing, Brotli, Zstd, libmaxminddb
 
@@ -161,24 +166,90 @@ Plugins are disabled by default. Configure `wasm_enabled = true`,
 sudo apt install cmake libssl-dev libre2-dev liburing-dev \
   libbrotli-dev libzstd-dev libmaxminddb-dev pkg-config
 
-# Install Clang 22
-wget -q "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.5/LLVM-22.1.5-Linux-X64.tar.xz"
-tar xf LLVM-22.1.5-Linux-X64.tar.xz
-export PATH="$PWD/LLVM-22.1.5-Linux-X64/bin:$PATH"
+# Install Clang 23 (https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.0)
+wget -q "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/LLVM-23.1.0-Linux-X64.tar.xz"
+tar xf LLVM-23.1.0-Linux-X64.tar.xz
+export PATH="$PWD/LLVM-23.1.0-Linux-X64/bin:$PATH"
 
 # Build
-mkdir build && cd build
-cmake -DCMAKE_CXX_COMPILER=clang++ ..
-make -j$(nproc)
+cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTS=OFF -DBUILD_FUZZ=OFF
+cmake --build build --parallel "$(nproc)"
 ```
+
+The build refuses any compiler other than Clang 23+; the CI workflows pin
+`clang++-23` and verify the version before configuring.
+
+### Testing
+
+```bash
+# Unit tests with AddressSanitizer + UBSan
+cmake -S . -B build-test -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Debug \
+  -DBUILD_TESTS=ON -DBUILD_FUZZ=OFF -DSANITIZE=ON
+cmake --build build-test --target justserver_tests --parallel "$(nproc)"
+ctest --test-dir build-test --output-on-failure
+
+# ThreadSanitizer (data races in reload, logging and the plugin manager)
+cmake -S . -B build-tsan -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Debug \
+  -DBUILD_TESTS=ON -DBUILD_FUZZ=OFF -DSANITIZE_THREAD=ON
+cmake --build build-tsan --target justserver_tests --parallel "$(nproc)"
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan --output-on-failure
+
+# Coverage report (configure, build, run, text summary + HTML in build-cov/)
+./scripts/coverage.sh
+```
+
+`SANITIZE` and `SANITIZE_THREAD` are mutually exclusive. All three
+configurations run on every push and pull request.
+
+`scripts/coverage.sh` mirrors the CI coverage job: it configures with
+`-DCOVERAGE=ON`, runs the tests under `LLVM_PROFILE_FILE` and writes
+`build-cov/coverage-summary.txt` plus a browsable `build-cov/coverage-html/`.
+`llvm-profdata` and `llvm-cov` are taken from the directory next to the pinned
+`clang++-23` (on Debian/Ubuntu they are installed as `llvm-*-23`, so calling
+them by their plain name usually fails). Current totals: 55% of regions and
+58% of lines; the uncovered part is mostly code that needs real sockets
+(`stream`, `http3`, `proxy`, `acme_client`).
+
+### Benchmarks
+
+```bash
+# Load test against a running instance
+./scripts/benchmark.sh 127.0.0.1 8080
+
+# Head-to-head comparison with nginx (same document root, workers and load)
+./scripts/benchmark_vs_nginx.sh 30s 100 4
+```
+
+The comparison script needs `wrk` and `nginx` installed and a Release build in
+`./build`; it starts each server in turn on its own port and prints a
+requests/sec summary.
+
+### Fuzzing
+
+```bash
+# Build every libFuzzer target (ASan + UBSan are always on for fuzzing)
+cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++-23 \
+  -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=OFF -DBUILD_FUZZ=ON
+cmake --build build-fuzz --parallel "$(nproc)"
+
+# Regenerate the WebAssembly seed corpus (hand-written modules, no toolchain needed)
+python3 fuzz/corpus/generate_wasm_corpus.py
+
+# Run the WASM fuzzer with the seed corpus and the opcode dictionary
+./build-fuzz/fuzz_wasm -max_total_time=120 -max_len=16384 \
+  -dict=fuzz/wasm.dict fuzz/corpus/wasm
+```
+
+Targets: `fuzz_wasm`, `fuzz_http_parser`, `fuzz_http2`, `fuzz_http3`, `fuzz_waf`, `fuzz_jwt`, `fuzz_fastcgi`.
+Seed corpora live in `fuzz/corpus/<target>/` and dictionaries in `fuzz/<target>.dict`; both are picked up automatically by the CI workflows.
 
 ### Build with mold linker (faster linking)
 
 ```bash
 sudo apt install mold
-mkdir build && cd build
-cmake -DCMAKE_CXX_COMPILER=clang++ ..
-make -j$(nproc)
+cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel "$(nproc)"
 ```
 
 ## Usage
@@ -239,41 +310,31 @@ ISO 3166-1 alpha-2 codes in `antibot_blocked_countries` separated by commas.
 
 ## Project Structure
 
+Every module is a `include/<area>/<name>.hpp` + `src/<area>/<name>.cpp` pair
+in `namespace js`, and headers are included with the area prefix
+(`#include "http/http_parser.hpp"`). `src/main.cpp` holds only the CLI and
+signal handling; everything else is linked into the `justserver_core` static
+library.
+
 ```
 .
-├── CMakeLists.txt          # Build system
-├── config/
-│   └── justserver.conf     # Default configuration
-├── include/
-│   ├── config.hpp          # Configuration struct
-│   ├── ddos_guard.hpp      # DDoS protection
-│   ├── fastcgi_client.hpp  # FastCGI protocol client
-│   ├── file_handler.hpp    # Static file serving
-│   ├── http_parser.hpp     # HTTP/1.1 request parser
-│   ├── logger.hpp          # Thread-safe logging
-│   ├── server.hpp          # Main server (epoll reactor)
-│   ├── tls_context.hpp     # OpenSSL TLS wrapper
-│   ├── waf.hpp             # Web Application Firewall
-│   └── worker.hpp          # Connection handler
-├── src/
-│   ├── main.cpp            # Entry point
-│   ├── config.cpp
-│   ├── ddos_guard.cpp
-│   ├── fastcgi_client.cpp
-│   ├── file_handler.cpp
-│   ├── http_parser.cpp
-│   ├── logger.cpp
-│   ├── server.cpp
-│   ├── tls_context.cpp
-│   ├── waf.cpp
-│   └── worker.cpp
-└── www/                    # Test pages
-    ├── index.html
-    ├── test_html_js.html
-    ├── test_interactive.html
-    ├── test_css_js.html
-    ├── test_php.php
-    └── test_api.php
+├── CMakeLists.txt          # Build system (Clang 23+, -Werror, sanitizer/coverage options)
+├── config/justserver.conf  # Documented sample configuration
+├── include/ + src/         # Mirrored trees, one .hpp/.cpp pair per module
+│   ├── core/         server, worker, config, logger, metrics, tracing,
+│   │                 unicode, arena_allocator (header-only)
+│   ├── net/          stream, io_uring_loop, tls_context, http_client,
+│   │                 proxy, load_balancer, fastcgi_client
+│   ├── http/         http_parser, http2, http3, websocket, grpc_handler,
+│   │                 compression, cache, file_handler
+│   ├── security/     waf, ddos_guard, anti_bot, jwt_validator,
+│   │                 acme_client, mmdb_reader
+│   └── plugins/      wasm_interpreter, wasm_plugin (experimental)
+├── src/main.cpp            # CLI parsing and signal handling only
+├── tests/                  # Unit tests (tiny in-repo framework, test_main.cpp)
+├── fuzz/                   # libFuzzer targets, seed corpora and dictionaries
+├── scripts/                # Load, chaos and nginx comparison benchmarks
+└── www/                    # Sample static content and test pages
 ```
 
 ## Security Design

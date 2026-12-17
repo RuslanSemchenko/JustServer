@@ -160,6 +160,9 @@ private:
 
     // Internal helpers
     std::vector<OutgoingPacket> write_packets();
+    // Terminate the connection after a failed ngtcp2_conn_read_pkt(); returns
+    // the CONNECTION_CLOSE packet when RFC 9000 requires one.
+    std::vector<OutgoingPacket> handle_read_error(int rv);
     void send_response(int64_t stream_id, const HttpResponse& resp);
     int initialize(const QuicConnectionId& original_dcid,
                    const QuicConnectionId& client_scid, uint32_t version,

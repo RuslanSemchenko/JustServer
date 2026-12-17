@@ -184,15 +184,58 @@ Http3Connection::process_input(std::span<const uint8_t> data,
     int rv = ngtcp2_conn_read_pkt(quic_conn_, &path.path, &pi,
                                    data.data(), data.size(), ts);
     if (rv != 0) {
-        if (rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING) {
-            alive_ = false;
-        } else {
-            LOG_WARN("HTTP/3: ngtcp2_conn_read_pkt error: " +
-                     std::string(ngtcp2_strerror(rv)));
-        }
+        // Writing packets after a failed read is unsafe: ngtcp2 may not have
+        // installed any transmission keys yet (malformed Initial), so the only
+        // allowed output is a terminal CONNECTION_CLOSE packet.
+        return handle_read_error(rv);
     }
 
     return write_packets();
+}
+
+std::vector<Http3Connection::OutgoingPacket> Http3Connection::handle_read_error(int rv) {
+    alive_ = false;
+
+    // RFC 9000: these states must not emit any further packet. DROP_CONN and
+    // RETRY additionally require silent discard of the connection state.
+    if (rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING ||
+        rv == NGTCP2_ERR_DROP_CONN || rv == NGTCP2_ERR_RETRY ||
+        rv == NGTCP2_ERR_IDLE_CLOSE) {
+        return {};
+    }
+
+    LOG_WARN("HTTP/3: ngtcp2_conn_read_pkt error: " +
+             std::string(ngtcp2_strerror(rv)));
+
+    if (ngtcp2_conn_in_closing_period(quic_conn_) ||
+        ngtcp2_conn_in_draining_period(quic_conn_)) {
+        return {};
+    }
+
+    ngtcp2_ccerr ccerr;
+    ngtcp2_ccerr_default(&ccerr);
+    ngtcp2_ccerr_set_liberr(&ccerr, rv, nullptr, 0);
+
+    ngtcp2_path_storage ps;
+    ngtcp2_path_storage_init(
+        &ps, reinterpret_cast<ngtcp2_sockaddr*>(&local_address_), local_address_len_,
+        reinterpret_cast<ngtcp2_sockaddr*>(&remote_address_), remote_address_len_, this);
+    ngtcp2_pkt_info pi{};
+    std::array<uint8_t, 1350> buf{};
+
+    auto n = ngtcp2_conn_write_connection_close(quic_conn_, &ps.path, &pi, buf.data(),
+                                                buf.size(), &ccerr, get_timestamp_ns());
+    if (n <= 0) return {};
+
+    OutgoingPacket pkt;
+    pkt.data.assign(buf.begin(), buf.begin() + n);
+    pkt.destination = remote_address_;
+    pkt.address_length = remote_address_len_;
+    bytes_sent_ += static_cast<uint64_t>(n);
+
+    std::vector<OutgoingPacket> packets;
+    packets.push_back(std::move(pkt));
+    return packets;
 }
 
 std::vector<Http3Connection::OutgoingPacket> Http3Connection::write_packets() {
@@ -346,7 +389,9 @@ std::optional<QuicDispatcher::DecodedPacket> QuicDispatcher::decode_packet(
         std::memcpy(result.scid.data.data(), version_cid.scid, result.scid.len);
     }
 
-    if ((data[0] & NGTCP2_PKT_FLAG_LONG_FORM) != 0) {
+    // On the wire the long header is identified by the most significant bit of
+    // the first byte; NGTCP2_PKT_FLAG_LONG_FORM only applies to a parsed header.
+    if ((data[0] & 0x80) != 0) {
         ngtcp2_pkt_hd header{};
         auto header_length = ngtcp2_pkt_decode_hd_long(
             &header, data.data(), data.size());

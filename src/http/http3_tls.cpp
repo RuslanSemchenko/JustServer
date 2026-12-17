@@ -98,6 +98,11 @@ int Http3Connection::initialize(const QuicConnectionId& original_dcid,
     callbacks.get_new_connection_id = &quic_get_new_connection_id;
     callbacks.delete_crypto_aead_ctx = ngtcp2_crypto_delete_crypto_aead_ctx_cb;
     callbacks.delete_crypto_cipher_ctx = ngtcp2_crypto_delete_crypto_cipher_ctx_cb;
+    // Mandatory for ngtcp2_conn_server_new(): key update, path validation and
+    // compatible version negotiation are all asserted on by the library.
+    callbacks.update_key = ngtcp2_crypto_update_key_cb;
+    callbacks.get_path_challenge_data = ngtcp2_crypto_get_path_challenge_data_cb;
+    callbacks.version_negotiation = ngtcp2_crypto_version_negotiation_cb;
 
     ngtcp2_settings settings;
     ngtcp2_settings_default(&settings);
@@ -117,7 +122,9 @@ int Http3Connection::initialize(const QuicConnectionId& original_dcid,
     transport_params.initial_max_stream_data_uni = params_.initial_max_stream_data_uni;
     transport_params.initial_max_streams_bidi = params_.initial_max_streams_bidi;
     transport_params.initial_max_streams_uni = params_.initial_max_streams_uni;
-    transport_params.max_idle_timeout = params_.max_idle_timeout_ms;
+    // ngtcp2 durations are expressed in nanoseconds.
+    transport_params.max_idle_timeout =
+        params_.max_idle_timeout_ms * NGTCP2_MILLISECONDS;
     transport_params.max_udp_payload_size = params_.max_udp_payload_size;
     transport_params.active_connection_id_limit = 2;
     if (params_.disable_active_migration) {
@@ -131,7 +138,9 @@ int Http3Connection::initialize(const QuicConnectionId& original_dcid,
     path.remote.addrlen = remote_address_len_;
     path.user_data = this;
 
-    auto dcid = to_ngtcp2_cid(original_dcid);
+    // ngtcp2 semantics: dcid is the peer's CID (the client's SCID), scid is our
+    // own CID, and the client's original DCID only goes into transport params.
+    auto dcid = to_ngtcp2_cid(dcid_);
     auto scid = to_ngtcp2_cid(scid_);
     int rv = ngtcp2_conn_server_new(&quic_conn_, &dcid, &scid, &path, version,
                                     &callbacks, &settings, &transport_params,

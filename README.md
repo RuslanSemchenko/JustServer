@@ -144,6 +144,13 @@ Plugins are disabled by default. Configure `wasm_enabled = true`,
 - Strict document root boundary validation
 - Optional `chroot()` filesystem isolation
 
+### Operations
+- **Access log** - `combined` (NCSA) or one-line `json`, written to a file or stdout, with size-based rotation and `reopen()` on `SIGHUP` for external logrotate; every field is escaped, so a hostile `User-Agent` cannot forge a log line
+- **Graceful shutdown** - `SIGTERM`/`SIGINT` closes the listener, drains in-flight requests for up to `shutdown_grace_period_ms`, then exits; a second signal exits immediately
+- **Health endpoints** - `/healthz` (liveness) and `/readyz` (503 while draining), controlled by `health_endpoints_enabled`
+- **Config check** - `justserver -t -c <path>` validates the configuration and exits without binding anything
+- **Deployment** - hardened `systemd` unit, logrotate snippet and a multi-stage `Dockerfile` live in `deploy/`
+
 ### FastCGI (PHP Support)
 - Unix socket communication with php-fpm
 - Full CGI environment variable forwarding
@@ -180,6 +187,11 @@ cmake --build build --parallel "$(nproc)"
 The build refuses any compiler other than Clang 23+; the CI workflows pin
 `clang++-23` and verify the version before configuring.
 
+Optimized configurations (`Release`, `RelWithDebInfo`, `MinSizeRel`) additionally
+enable `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, PIE and
+`-Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack`; every flag is feature-tested, and
+the whole block is skipped for sanitizer, coverage and fuzzing builds.
+
 ### Testing
 
 ```bash
@@ -200,16 +212,17 @@ TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan --output-on-failure
 ```
 
 `SANITIZE` and `SANITIZE_THREAD` are mutually exclusive. All three
-configurations run on every push and pull request.
+configurations run on every push and pull request, and the coverage job fails
+the build when line coverage drops below `MIN_LINE_COVERAGE` (55%).
 
 `scripts/coverage.sh` mirrors the CI coverage job: it configures with
 `-DCOVERAGE=ON`, runs the tests under `LLVM_PROFILE_FILE` and writes
 `build-cov/coverage-summary.txt` plus a browsable `build-cov/coverage-html/`.
 `llvm-profdata` and `llvm-cov` are taken from the directory next to the pinned
 `clang++-23` (on Debian/Ubuntu they are installed as `llvm-*-23`, so calling
-them by their plain name usually fails). Current totals: 55% of regions and
-58% of lines; the uncovered part is mostly code that needs real sockets
-(`stream`, `http3`, `proxy`, `acme_client`).
+them by their plain name usually fails). Current totals: 60% of regions and
+64% of lines; the uncovered part is mostly code that needs real sockets
+(`stream`, `proxy`, `acme_client`).
 
 ### Benchmarks
 
@@ -224,6 +237,14 @@ them by their plain name usually fails). Current totals: 55% of regions and
 The comparison script needs `wrk` and `nginx` installed and a Release build in
 `./build`; it starts each server in turn on its own port and prints a
 requests/sec summary.
+
+```bash
+# Soak test: sustained load with RSS and file-descriptor sampling
+./scripts/soak.sh 24h http://127.0.0.1:8080/ 100
+```
+
+`scripts/soak.sh` records RSS and open file descriptors into a CSV and exits
+non-zero when memory growth crosses the configured threshold.
 
 ### Fuzzing
 
@@ -279,6 +300,7 @@ cmake --build build --parallel "$(nproc)"
 | `--no-tls` | Disable TLS | TLS enabled |
 | `--no-waf` | Disable WAF | WAF enabled |
 | `--no-fcgi` | Disable FastCGI | FastCGI enabled |
+| `-t`, `--test-config` | Validate the configuration and exit | - |
 
 ### Generate Self-Signed TLS Certificate
 
@@ -321,8 +343,8 @@ library.
 ├── CMakeLists.txt          # Build system (Clang 23+, -Werror, sanitizer/coverage options)
 ├── config/justserver.conf  # Documented sample configuration
 ├── include/ + src/         # Mirrored trees, one .hpp/.cpp pair per module
-│   ├── core/         server, worker, config, logger, metrics, tracing,
-│   │                 unicode, arena_allocator (header-only)
+│   ├── core/         server, worker, config, logger, access_log, metrics,
+│   │                 tracing, unicode, arena_allocator (header-only)
 │   ├── net/          stream, io_uring_loop, tls_context, http_client,
 │   │                 proxy, load_balancer, fastcgi_client
 │   ├── http/         http_parser, http2, http3, websocket, grpc_handler,
@@ -331,9 +353,12 @@ library.
 │   │                 acme_client, mmdb_reader
 │   └── plugins/      wasm_interpreter, wasm_plugin (experimental)
 ├── src/main.cpp            # CLI parsing and signal handling only
+├── deploy/                 # systemd unit, logrotate snippet, Dockerfile
+├── SECURITY.md             # Vulnerability reporting policy
+├── CHANGELOG.md            # Keep a Changelog / SemVer history
 ├── tests/                  # Unit tests (tiny in-repo framework, test_main.cpp)
 ├── fuzz/                   # libFuzzer targets, seed corpora and dictionaries
-├── scripts/                # Load, chaos and nginx comparison benchmarks
+├── scripts/                # Load, chaos, soak and nginx comparison benchmarks
 └── www/                    # Sample static content and test pages
 ```
 

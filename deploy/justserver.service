@@ -1,0 +1,49 @@
+[Unit]
+Description=JustServer high-performance web server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=justserver
+Group=justserver
+ExecStart=/usr/local/bin/justserver -c /etc/justserver/justserver.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+
+# SIGTERM is handled by the server's watcher thread; allow workers to drain.
+KillSignal=SIGTERM
+TimeoutStopSec=60s
+
+LimitNOFILE=65536
+OOMScoreAdjust=-500
+
+# Needed only if the configured HTTP/ACME listener binds a privileged port.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+MemoryDenyWriteExecute=true
+# Keep the system-service syscall allowlist, excluding privileged syscall groups.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+
+# systemd creates the log directory; ACME storage must be provisioned by the administrator.
+LogsDirectory=justserver
+LogsDirectoryMode=0750
+ReadWritePaths=/var/log/justserver /etc/justserver/acme
+
+[Install]
+WantedBy=multi-user.target

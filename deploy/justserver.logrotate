@@ -1,0 +1,14 @@
+# Applies to files supplied by an external logging setup; JustServer itself writes to stderr.
+/var/log/justserver/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 justserver adm
+    sharedscripts
+    postrotate
+        /bin/systemctl reload justserver >/dev/null 2>&1 || true
+    endscript
+}

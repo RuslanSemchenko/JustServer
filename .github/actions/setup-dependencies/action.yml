@@ -15,13 +15,19 @@ runs:
 
     - name: Install Clang 23
       shell: bash
+      env:
+        LLVM_VERSION: "23.1.3"
+        # SHA-256 of LLVM-23.1.3-Linux-X64.tar.xz as published in the GitHub
+        # release metadata for llvmorg-23.1.3. Bump together with LLVM_VERSION.
+        LLVM_SHA256: "ca9fe385a5d9e2d88132dc0e23a00e9f87f38fa75f67207b5e457d208e71d013"
       run: |
         set -euo pipefail
-        version=23.1.3
+        version="${LLVM_VERSION}"
         url="https://github.com/llvm/llvm-project/releases/download/llvmorg-${version}/LLVM-${version}-Linux-X64.tar.xz"
         install_dir="${HOME}/llvm-23"
         mkdir -p "${install_dir}"
         wget -q -O /tmp/llvm.tar.xz "${url}"
+        echo "${LLVM_SHA256}  /tmp/llvm.tar.xz" | sha256sum --check --strict -
         tar -xf /tmp/llvm.tar.xz -C "${install_dir}" --strip-components=1
         rm -f /tmp/llvm.tar.xz
         bin="${install_dir}/bin"
@@ -52,8 +58,12 @@ runs:
 
     - name: Build and install nghttp3
       shell: bash
+      env:
+        # Pinned release tag: never build a moving default branch in CI.
+        NGHTTP3_TAG: v1.9.0
       run: |
-        git clone --depth 1 https://github.com/ngtcp2/nghttp3.git /tmp/nghttp3
+        set -euo pipefail
+        git clone --branch "${NGHTTP3_TAG}" --depth 1 https://github.com/ngtcp2/nghttp3.git /tmp/nghttp3
         git -C /tmp/nghttp3 submodule update --init --recursive
         cmake -S /tmp/nghttp3 -B /tmp/nghttp3/build \
           -DENABLE_LIB_ONLY=ON -DBUILD_TESTING=OFF
@@ -62,8 +72,12 @@ runs:
 
     - name: Build and install ngtcp2 with GnuTLS
       shell: bash
+      env:
+        # Pinned release tag: never build a moving default branch in CI.
+        NGTCP2_TAG: v1.9.1
       run: |
-        git clone --depth 1 https://github.com/ngtcp2/ngtcp2.git /tmp/ngtcp2
+        set -euo pipefail
+        git clone --branch "${NGTCP2_TAG}" --depth 1 https://github.com/ngtcp2/ngtcp2.git /tmp/ngtcp2
         git -C /tmp/ngtcp2 submodule update --init --recursive
         cmake -S /tmp/ngtcp2 -B /tmp/ngtcp2/build \
           -DENABLE_OPENSSL=OFF \

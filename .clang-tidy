@@ -4,23 +4,64 @@
 #   cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++-23 -DBUILD_TESTS=OFF -DBUILD_FUZZ=OFF
 #   clang-tidy-23 -p build src/*.cpp
 #
-# Focus: bugs, CERT rules, static-analyzer paths and thread-safety. Style checks
-# (readability-*, modernize-*) are intentionally off.
+# Focus: correctness and security bugs on untrusted input paths (bugprone-*,
+# cert-*, clang-analyzer-*, concurrency-*), plus hot-path performance and basic
+# readability. Checks that are noisy for this codebase (C-style socket/crypto
+# APIs, bit twiddling over wire formats, short loop variables) are off.
 Checks: >
   -*,
   bugprone-*,
   cert-*,
   clang-analyzer-*,
   concurrency-*,
+  performance-*,
+  readability-*,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-use-using,
+  modernize-use-emplace,
+  modernize-loop-convert,
+  modernize-make-unique,
+  modernize-redundant-void-arg,
   -bugprone-easily-swappable-parameters,
   -bugprone-signed-bitwise,
   -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-narrowing-conversions,
   -cert-err33-c,
-  -clang-analyzer-optin.performance.Padding
+  -cert-err58-cpp,
+  -clang-analyzer-optin.performance.Padding,
+  -readability-braces-around-statements,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-function-cognitive-complexity,
+  -readability-implicit-bool-conversion,
+  -readability-uppercase-literal-suffix,
+  -readability-else-after-return,
+  -readability-avoid-nested-conditional-operator,
+  -readability-math-missing-parentheses
 
 # Report diagnostics only from this project's own headers (not /usr/include).
-# Adjust the directory name if the repository is checked out under another name.
-HeaderFilterRegex: '(^|/)(JustServer|justserver)/(src|include)/'
+HeaderFilterRegex: '(^|/)(src|include)/.*\.hpp$'
 
 # Findings are advisory for now; do not fail the run on warnings.
 WarningsAsErrors: ''
+FormatStyle: none
+
+# Mirrors the naming rules documented in AGENTS.md.
+CheckOptions:
+  - key: readability-identifier-naming.FunctionCase
+    value: lower_case
+  - key: readability-identifier-naming.VariableCase
+    value: lower_case
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key: readability-identifier-naming.StructCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumCase
+    value: CamelCase
+  - key: readability-identifier-naming.PrivateMemberCase
+    value: lower_case
+  - key: readability-identifier-naming.PrivateMemberSuffix
+    value: _
+  - key: readability-identifier-naming.NamespaceCase
+    value: lower_case

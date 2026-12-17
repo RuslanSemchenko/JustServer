@@ -8,6 +8,10 @@
 #
 # Usage: ./scripts/coverage.sh [build-dir]
 #
+# The line-coverage gate uses the same threshold as CI (MIN_LINE_COVERAGE,
+# default 55). Locally it only warns, so an exploratory run never fails; set
+# COVERAGE_ENFORCE=1 to reproduce the blocking CI behaviour.
+#
 # Prerequisites: clang++-23 with the matching llvm-profdata / llvm-cov.
 
 set -euo pipefail
@@ -15,6 +19,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${1:-${ROOT_DIR}/build-cov}"
 CXX_COMPILER="${CXX_COMPILER:-clang++-23}"
+MIN_LINE_COVERAGE="${MIN_LINE_COVERAGE:-55}"
+COVERAGE_ENFORCE="${COVERAGE_ENFORCE:-0}"
 
 if ! command -v "${CXX_COMPILER}" > /dev/null; then
     echo "error: ${CXX_COMPILER} not found in PATH" >&2
@@ -53,3 +59,22 @@ LLVM_PROFILE_FILE="${PWD}/justserver.profraw" ./justserver_tests
 echo
 echo "Summary: ${BUILD_DIR}/coverage-summary.txt"
 echo "HTML:    ${BUILD_DIR}/coverage-html/index.html"
+
+# The TOTAL row of `llvm-cov report` carries four percentages, in order:
+# regions, functions, lines, branches. Take the third one.
+total_line=$(grep -E '^TOTAL' coverage-summary.txt | tail -n 1 || true)
+lines_pct=$(echo "${total_line}" | grep -oE '[0-9]+\.[0-9]+%' | sed -n '3p' | tr -d '%')
+if [[ -z "${lines_pct}" ]]; then
+    echo "warning: could not parse line coverage from the TOTAL row" >&2
+    exit 0
+fi
+
+echo "Line coverage: ${lines_pct}% (minimum ${MIN_LINE_COVERAGE}%)"
+if ! awk -v got="${lines_pct}" -v min="${MIN_LINE_COVERAGE}" 'BEGIN { exit !(got >= min) }'; then
+    if [[ "${COVERAGE_ENFORCE}" == "1" ]]; then
+        echo "error: line coverage ${lines_pct}% is below the ${MIN_LINE_COVERAGE}% threshold" >&2
+        exit 1
+    fi
+    echo "warning: line coverage ${lines_pct}% is below the ${MIN_LINE_COVERAGE}% threshold" \
+         "(CI would fail; set COVERAGE_ENFORCE=1 to fail locally too)" >&2
+fi

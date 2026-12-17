@@ -44,6 +44,53 @@ if(COVERAGE)
     message(STATUS "Source-based coverage enabled")
 endif()
 
+# ===== Release hardening =====
+# Applied to optimized builds only (Release / RelWithDebInfo) and never to the
+# instrumented builds: sanitizers and coverage bring their own runtime checks,
+# and _FORTIFY_SOURCE on top of ASan produces false positives and warnings.
+# The strict warning set above (-Wall -Wextra -Wpedantic -Werror) is untouched;
+# every flag is probed first so an unsupported toolchain cannot break the build.
+include(CheckCXXCompilerFlag)
+include(CheckLinkerFlag)
+
+if(SANITIZE OR SANITIZE_THREAD OR COVERAGE OR BUILD_FUZZ)
+    message(STATUS "Hardening flags skipped (instrumented build)")
+else()
+    set(JS_HARDENING_COMPILE_FLAGS "")
+    set(JS_HARDENING_LINK_FLAGS "")
+
+    foreach(flag -fstack-protector-strong -fPIE)
+        string(MAKE_C_IDENTIFIER "JS_HAVE_CXX${flag}" flag_var)
+        check_cxx_compiler_flag("${flag}" ${flag_var})
+        if(${flag_var})
+            list(APPEND JS_HARDENING_COMPILE_FLAGS "${flag}")
+        endif()
+    endforeach()
+
+    foreach(flag -pie -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack)
+        string(MAKE_C_IDENTIFIER "JS_HAVE_LINK${flag}" flag_var)
+        check_linker_flag(CXX "${flag}" ${flag_var})
+        if(${flag_var})
+            list(APPEND JS_HARDENING_LINK_FLAGS "${flag}")
+        endif()
+    endforeach()
+
+    # _FORTIFY_SOURCE requires optimization; defining it at -O0 only emits
+    # "_FORTIFY_SOURCE requires compiling with optimization" warnings, which
+    # -Werror would turn into errors.
+    add_compile_options(
+        "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-D_FORTIFY_SOURCE=2>")
+
+    add_compile_options(
+        "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:${JS_HARDENING_COMPILE_FLAGS}>")
+    add_link_options(
+        "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:${JS_HARDENING_LINK_FLAGS}>")
+
+    message(STATUS "Hardening (optimized configs): "
+                   "${JS_HARDENING_COMPILE_FLAGS} -D_FORTIFY_SOURCE=2 "
+                   "${JS_HARDENING_LINK_FLAGS}")
+endif()
+
 # Use mold or lld linker if available
 find_program(MOLD_LINKER "mold")
 find_program(LLD_LINKER "ld.lld")
@@ -182,6 +229,7 @@ set(JS_CORE_SOURCES
     src/net/fastcgi_client.cpp
     src/core/config.cpp
     src/core/logger.cpp
+    src/core/access_log.cpp
     src/core/metrics.cpp
     src/core/unicode.cpp
     src/http/http2_frames.cpp
@@ -297,6 +345,7 @@ if(BUILD_TESTS)
         tests/test_http3.cpp
         tests/test_stream.cpp
         tests/test_reload.cpp
+        tests/test_access_log.cpp
     )
 
     # Tests use assert() which is no-op in Release, causing unused variable warnings

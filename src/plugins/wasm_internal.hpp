@@ -28,6 +28,11 @@ constexpr size_t MAX_CONTROL_DEPTH = 1024;
 constexpr size_t MAX_MODULE_SIZE = 64 * 1024 * 1024;
 constexpr size_t MAX_VALUE_STACK = 65536;
 constexpr size_t MAX_CALL_DEPTH = 128;
+// Cumulative budget for the local slots of every live call frame. A function
+// may declare up to MAX_LOCALS locals and recursion may nest MAX_CALL_DEPTH
+// deep, so without a shared quota a tiny module could force hundreds of
+// megabytes of frame allocations.
+constexpr size_t MAX_FRAME_STACK_VALUES = 1u << 20;
 // Upper bound on a single string handed from the guest to a host function.
 // Without it a plugin could pass its whole linear memory (up to the configured
 // limit) into a header value, a response body or the key-value store.
@@ -183,6 +188,8 @@ struct WasmInterpreter::Impl {
     uint32_t memory_max_pages = 0;
     bool has_memory = false;
     bool module_loaded = false;
+    // Local slots currently held by the live call frames of one invocation.
+    size_t frame_values = 0;
     PluginHostFunctions host;
     std::string error;
     std::string module_name = "wasm-module";

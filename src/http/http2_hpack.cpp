@@ -632,11 +632,17 @@ std::optional<std::vector<std::pair<std::string, std::string>>>
 HPACKDecoder::decode(std::span<const uint8_t> data) {
     std::vector<std::pair<std::string, std::string>> headers;
 
+    // Per-block state for Dynamic Table Size Updates (RFC 7541 Section 4.2):
+    // they may only appear before any field representation, at most twice
+    bool field_seen = false;
+    size_t table_size_updates = 0;
+
     while (!data.empty()) {
         uint8_t byte = data[0];
 
         if (byte & 0x80) {
             // Indexed Header Field (Section 6.1)
+            field_seen = true;
             auto index = decode_integer(data, 7);
             if (!index) return std::nullopt;
 
@@ -646,6 +652,7 @@ HPACKDecoder::decode(std::span<const uint8_t> data) {
 
         } else if (byte & 0x40) {
             // Literal Header Field with Incremental Indexing (Section 6.2.1)
+            field_seen = true;
             auto index = decode_integer(data, 6);
             if (!index) return std::nullopt;
 
@@ -669,12 +676,23 @@ HPACKDecoder::decode(std::span<const uint8_t> data) {
 
         } else if (byte & 0x20) {
             // Dynamic Table Size Update (Section 6.3)
+            if (field_seen || table_size_updates >= MAX_TABLE_SIZE_UPDATES_PER_BLOCK) {
+                // Updates after a field, or more than two per block, are a COMPRESSION_ERROR
+                return std::nullopt;
+            }
+            ++table_size_updates;
+
             auto size = decode_integer(data, 5);
             if (!size) return std::nullopt;
+            if (*size > LOCAL_MAX_HEADER_TABLE_SIZE) {
+                // The peer may not grow the table beyond what we advertised
+                return std::nullopt;
+            }
             set_max_table_size(static_cast<size_t>(*size));
 
         } else {
             // Literal Header Field without Indexing / Never Indexed
+            field_seen = true;
             constexpr uint8_t prefix = 4;
             auto index = decode_integer(data, prefix);
             if (!index) return std::nullopt;

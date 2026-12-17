@@ -91,7 +91,7 @@ A high-performance C++20 web server for Linux with built-in security: DDoS prote
 - **User-Agent blocking**: sqlmap, nikto, nmap, masscan, dirbuster, gobuster, wfuzz, hydra, metasploit, burpsuite, acunetix, and more
 - **URI pattern blocking**: path traversal (`../`), SQL injection (`UNION SELECT`, `OR 1=1`), XSS (`<script>`, `javascript:`), RCE (`system()`, `exec()`)
 - **Header injection detection**: CRLF injection, null byte injection, oversized headers
-- **Body inspection**: XSS and code injection patterns in POST data
+- **Body inspection**: XSS and code injection patterns in POST data; the body is scanned in full and a request larger than `waf_body_inspection_limit` is rejected with 413 instead of being forwarded with an unscanned tail
 - **Recursive normalization**: double/triple URL encoding, HTML entities, null byte stripping
 
 ### JWT Edge Validation
@@ -345,6 +345,11 @@ library.
 - **SIGPIPE ignored** - no crashes from client disconnects
 - **`SOCK_CLOEXEC`** - file descriptors don't leak to child processes
 - **`chroot()` support** - filesystem isolation when running as root
+- **Bounded protocol state** - HPACK dynamic table capped at the advertised 4 KiB, HTTP/2 input buffering capped at one incomplete frame, HTTP/3 request bodies bounded per connection and process-wide
+- **Bounded defensive state** - anti-bot rate-limit buckets and PoW challenges expire and are evicted; the global connection limit is admitted atomically
+- **No escape from the document root** - the directory index is re-canonicalised and re-checked after it is appended, for both the regular and the `sendfile` path
+- **Bounded backends** - FastCGI uses connect and whole-response deadlines, and parses the CGI `Status` without throwing
+- **HTTPS-only ACME** - the directory URL and every URL returned by the CA must be `https://` (a loopback exception exists for tests only)
 
 ## License
 

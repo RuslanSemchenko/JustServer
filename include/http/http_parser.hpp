@@ -71,6 +71,9 @@ public:
     std::string_view error() const { return error_; }
 
 private:
+    // Maximum size of the HTTP/1.1 header section (request line + headers)
+    static constexpr size_t MAX_HEADER_SECTION_SIZE = 16 * 1024;
+
     bool parse_request_line(std::string_view line);
     bool parse_header_line(std::string_view line);
     bool validate_headers();

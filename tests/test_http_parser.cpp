@@ -1,8 +1,11 @@
 #include "http/http_parser.hpp"
+#include "http/file_handler.hpp"
 #include <iostream>
 #include <functional>
 #include <string>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
 // Defined in test_main.cpp
 bool register_test(const char* name, std::function<bool()> func);
@@ -116,6 +119,34 @@ TEST(http_parser_headers_too_large) {
     return true;
 }
 
+TEST(http_parser_headers_too_large_complete_in_one_feed) {
+    HttpParser parser;
+    // Oversized header section delivered complete (terminator included) in a
+    // single feed must still be rejected
+    std::string raw = "GET / HTTP/1.1\r\nHost: example.com\r\nX-Big: ";
+    raw += std::string(17000, 'A');
+    raw += "\r\n\r\n";
+    auto state = parser.feed(std::span<const char>(raw.data(), raw.size()));
+    ASSERT_EQ(state, HttpParser::State::ERROR);
+    std::string err(parser.error());
+    ASSERT_TRUE(err.find("too large") != std::string::npos);
+    return true;
+}
+
+TEST(http_parser_headers_too_large_fragmented) {
+    HttpParser parser;
+    std::string part1 = "GET / HTTP/1.1\r\nHost: example.com\r\nX-Big: ";
+    part1 += std::string(10000, 'A');
+    std::string part2 = std::string(7000, 'B') + "\r\n\r\n";
+
+    auto state = parser.feed(std::span<const char>(part1.data(), part1.size()));
+    ASSERT_EQ(state, HttpParser::State::INCOMPLETE);
+
+    state = parser.feed(std::span<const char>(part2.data(), part2.size()));
+    ASSERT_EQ(state, HttpParser::State::ERROR);
+    return true;
+}
+
 TEST(http_parser_incremental_feed) {
     HttpParser parser;
     std::string part1 = "GET /index.html HT";
@@ -163,5 +194,100 @@ TEST(http_response_make_error) {
     ASSERT_EQ(resp.status_code, 404);
     ASSERT_EQ(resp.status_text, "Not Found");
     ASSERT_TRUE(resp.body.find("Page not found") != std::string::npos);
+    return true;
+}
+
+// ===== FileHandler tests (no dedicated test file in this suite) =====
+
+namespace {
+
+// Temporary document root with an index file that is a symlink to a file
+// outside the root. Removed on destruction.
+struct SymlinkIndexFixture {
+    std::filesystem::path base;
+    std::filesystem::path doc_root;
+    std::filesystem::path outside_file;
+    bool ok = false;
+
+    SymlinkIndexFixture() {
+        std::error_code ec;
+        base = std::filesystem::temp_directory_path(ec) / "js_fh_test";
+        std::filesystem::remove_all(base, ec);
+        doc_root = base / "root";
+        std::filesystem::create_directories(doc_root / "sub", ec);
+        if (ec) return;
+
+        outside_file = base / "secret.html";
+        {
+            std::ofstream out(outside_file);
+            out << "TOP_SECRET";
+        }
+        {
+            std::ofstream out(doc_root / "sub" / "safe.html");
+            out << "PUBLIC";
+        }
+        std::filesystem::create_symlink(outside_file, doc_root / "sub" / "index.html", ec);
+        ok = !ec;
+    }
+
+    ~SymlinkIndexFixture() {
+        std::error_code ec;
+        std::filesystem::remove_all(base, ec);
+    }
+};
+
+HttpRequest make_get(const std::string& path) {
+    HttpRequest req;
+    req.method = HttpMethod::GET;
+    req.method_str = "GET";
+    req.path = path;
+    req.uri = path;
+    req.version = "HTTP/1.1";
+    return req;
+}
+
+} // namespace
+
+TEST(file_handler_index_symlink_escape_blocked) {
+    SymlinkIndexFixture fx;
+    ASSERT_TRUE(fx.ok);
+
+    Config cfg;
+    cfg.document_root = fx.doc_root;
+    cfg.index_file = "index.html";
+    FileHandler handler(cfg);
+
+    auto resp = handler.serve(make_get("/sub/"));
+    ASSERT_TRUE(resp.status_code == 403 || resp.status_code == 404);
+    ASSERT_TRUE(resp.body.find("TOP_SECRET") == std::string::npos);
+    return true;
+}
+
+TEST(file_handler_index_symlink_escape_blocked_sendfile) {
+    SymlinkIndexFixture fx;
+    ASSERT_TRUE(fx.ok);
+
+    Config cfg;
+    cfg.document_root = fx.doc_root;
+    cfg.index_file = "index.html";
+    FileHandler handler(cfg);
+
+    auto info = handler.resolve_for_sendfile(make_get("/sub/"));
+    ASSERT_FALSE(info.has_value());
+    return true;
+}
+
+TEST(file_handler_serves_regular_file_inside_root) {
+    SymlinkIndexFixture fx;
+    ASSERT_TRUE(fx.ok);
+
+    Config cfg;
+    cfg.document_root = fx.doc_root;
+    cfg.index_file = "index.html";
+    FileHandler handler(cfg);
+
+    auto resp = handler.serve(make_get("/sub/safe.html"));
+    ASSERT_EQ(resp.status_code, 200);
+    ASSERT_TRUE(resp.body.find("PUBLIC") != std::string::npos);
     return true;
 }

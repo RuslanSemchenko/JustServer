@@ -189,6 +189,27 @@ std::vector<uint8_t> module_with_status_import() {
     return module;
 }
 
+// A function that declares `local_count` locals and calls itself: every frame
+// is proportional to the local count, so the budget has to stop it.
+std::vector<uint8_t> module_with_recursive_locals(uint32_t local_count) {
+    std::vector<uint8_t> module{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+    append_section(module, 1, {1, 0x60, 0, 1, 0x7f});
+    append_section(module, 3, {1, 0});
+    std::vector<uint8_t> exports{1};
+    append_string(exports, "main");
+    exports.insert(exports.end(), {0, 0});
+    append_section(module, 7, exports);
+    std::vector<uint8_t> body{1};
+    append_u32(body, local_count);
+    body.push_back(0x7f);
+    body.insert(body.end(), {0x10, 0, 0x0b});
+    std::vector<uint8_t> code{1};
+    append_u32(code, static_cast<uint32_t>(body.size()));
+    code.insert(code.end(), body.begin(), body.end());
+    append_section(module, 10, code);
+    return module;
+}
+
 } // namespace
 
 void run_wasm_tests() {
@@ -393,6 +414,19 @@ void run_wasm_tests() {
         }
         for (auto& thread : readers) thread.join();
         std::filesystem::remove(path);
+    }
+
+    // Recursion into a function with a huge local count must be refused by the
+    // execution budget before the frame is allocated: 100000 locals at a call
+    // depth of 128 would otherwise be hundreds of megabytes of frames.
+    {
+        js::WasmInterpreter runtime(64 * 1024, std::chrono::milliseconds{500});
+        auto module = module_with_recursive_locals(100000);
+        assert(runtime.load_module_bytes(module.data(), module.size()));
+        assert(!runtime.call_function("main"));
+        const auto error = runtime.last_error();
+        assert(error.find("budget") != std::string::npos ||
+               error.find("frame stack") != std::string::npos);
     }
 
     // Opcodes the interpreter does not implement must be rejected while the

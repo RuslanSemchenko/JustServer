@@ -99,7 +99,11 @@ int Http3Connection::on_stream_close([[maybe_unused]] ngtcp2_conn* conn,
         nghttp3_conn_close_stream(self->h3_conn_, stream_id, app_error_code);
     }
 
-    self->streams_.erase(stream_id);
+    auto stream = self->streams_.find(stream_id);
+    if (stream != self->streams_.end()) {
+        self->release_stream_body_budget(stream->second);
+        self->streams_.erase(stream);
+    }
     self->response_bodies_.erase(stream_id);
     LOG_DEBUG("HTTP/3 stream closed: " + std::to_string(stream_id));
     return 0;
@@ -201,6 +205,31 @@ int Http3Connection::on_h3_recv_data([[maybe_unused]] nghttp3_conn* conn,
             }
             return 0;
         }
+
+        // Aggregate (per-connection and process-wide) buffering budget: the
+        // per-stream limit above does not bound memory across many streams.
+        auto reservation = Http3BodyBudget::reserve(
+            self->buffered_body_bytes_, global_buffered_body_bytes(), datalen);
+        if (reservation != Http3BodyBudget::Result::ok) {
+            it->second.response_submitted = true;
+            it->second.request.body.clear();
+            it->second.request.body.shrink_to_fit();
+            self->release_stream_body_budget(it->second);
+            if (reservation == Http3BodyBudget::Result::global_limit) {
+                LOG_WARN("HTTP/3: global request body budget exhausted, closing connection");
+                self->alive_ = false;
+                return 0;
+            }
+            LOG_WARN("HTTP/3: connection request body budget exhausted, resetting stream " +
+                     std::to_string(stream_id));
+            if (self->quic_conn_ &&
+                ngtcp2_conn_shutdown_stream(self->quic_conn_, 0, stream_id,
+                                            NGHTTP3_H3_EXCESSIVE_LOAD) != 0) {
+                LOG_WARN("HTTP/3: failed to reset over-budget stream");
+            }
+            return 0;
+        }
+        it->second.accounted_body_bytes += datalen;
         it->second.request.body.append(reinterpret_cast<const char*>(data), datalen);
     }
     return 0;
@@ -224,6 +253,11 @@ int Http3Connection::on_h3_end_stream([[maybe_unused]] nghttp3_conn* conn,
     auto resp = self->handler_(req, self->client_ip_);
     self->send_response(stream_id, resp);
     it->second.response_submitted = true;
+
+    // The buffered body is no longer needed: give the budget back immediately.
+    it->second.request.body.clear();
+    it->second.request.body.shrink_to_fit();
+    self->release_stream_body_budget(it->second);
 
     return 0;
 }

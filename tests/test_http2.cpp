@@ -443,6 +443,168 @@ TEST(h2_request_body_limit) {
     return true;
 }
 
+TEST(hpack_rejects_oversized_table_size_update) {
+    HPACKDecoder decoder;
+    // Dynamic Table Size Update to 8192, above our advertised 4096 -> COMPRESSION_ERROR
+    uint8_t data[] = {0x3f, 0xe1, 0x3f};
+    auto result = decoder.decode(std::span<const uint8_t>(data, sizeof(data)));
+    ASSERT_FALSE(result.has_value());
+    return true;
+}
+
+TEST(hpack_accepts_table_size_update_at_limit) {
+    HPACKDecoder decoder;
+    // Update to exactly 4096, then an indexed field
+    uint8_t data[] = {0x3f, 0xe1, 0x1f, 0x82};
+    auto result = decoder.decode(std::span<const uint8_t>(data, sizeof(data)));
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(result->size(), 1u);
+    ASSERT_EQ((*result)[0].first, ":method");
+    return true;
+}
+
+TEST(hpack_rejects_table_size_update_after_field) {
+    HPACKDecoder decoder;
+    // Indexed field first, then an update: forbidden by RFC 7541 Section 4.2
+    uint8_t data[] = {0x82, 0x20};
+    auto result = decoder.decode(std::span<const uint8_t>(data, sizeof(data)));
+    ASSERT_FALSE(result.has_value());
+    return true;
+}
+
+TEST(hpack_limits_table_size_updates_per_block) {
+    {
+        HPACKDecoder decoder;
+        uint8_t two[] = {0x20, 0x20, 0x82};
+        auto result = decoder.decode(std::span<const uint8_t>(two, sizeof(two)));
+        ASSERT_TRUE(result.has_value());
+        ASSERT_EQ(result->size(), 1u);
+    }
+    {
+        HPACKDecoder decoder;
+        uint8_t three[] = {0x20, 0x20, 0x20};
+        auto result = decoder.decode(std::span<const uint8_t>(three, sizeof(three)));
+        ASSERT_FALSE(result.has_value());
+    }
+    return true;
+}
+
+TEST(h2_settings_advertise_header_table_size) {
+    Http2Connection conn([](const HttpRequest&) { return HttpResponse{}; });
+    auto frames = parse_frames(feed(conn, handshake_bytes()));
+
+    bool found = false;
+    for (const auto& f : frames) {
+        if (f.type != 0x4 || (f.flags & 0x1) != 0) continue;
+        for (size_t i = 0; i + 6 <= f.payload.size(); i += 6) {
+            uint16_t id = static_cast<uint16_t>(
+                (static_cast<uint16_t>(static_cast<uint8_t>(f.payload[i])) << 8) |
+                static_cast<uint16_t>(static_cast<uint8_t>(f.payload[i + 1])));
+            if (id != 0x1) continue;
+            uint32_t value = (static_cast<uint32_t>(static_cast<uint8_t>(f.payload[i + 2])) << 24) |
+                             (static_cast<uint32_t>(static_cast<uint8_t>(f.payload[i + 3])) << 16) |
+                             (static_cast<uint32_t>(static_cast<uint8_t>(f.payload[i + 4])) << 8) |
+                             static_cast<uint32_t>(static_cast<uint8_t>(f.payload[i + 5]));
+            found = true;
+            ASSERT_EQ(value, static_cast<uint32_t>(HPACKDecoder::LOCAL_MAX_HEADER_TABLE_SIZE));
+        }
+    }
+    ASSERT_TRUE(found);
+    return true;
+}
+
+TEST(h2_input_larger_than_buffer_limit) {
+    // A single read bigger than MAX_BUFFERED_INPUT must still be parsed frame by frame
+    Http2Connection conn([](const HttpRequest&) { return HttpResponse{}; });
+
+    const size_t ping_count = 1000; // 1000 * 17 bytes > MAX_BUFFERED_INPUT
+    std::string data = handshake_bytes();
+    for (size_t i = 0; i < ping_count; ++i) {
+        data += make_frame(0x6, 0, 0, std::string(8, static_cast<char>(i & 0xFF)));
+    }
+    ASSERT_TRUE(data.size() > Http2Connection::MAX_BUFFERED_INPUT);
+
+    auto frames = parse_frames(feed(conn, data));
+    ASSERT_TRUE(conn.is_alive());
+
+    size_t acks = 0;
+    for (const auto& f : frames) {
+        if (f.type == 0x6 && (f.flags & 0x1) != 0) ++acks;
+    }
+    ASSERT_EQ(acks, ping_count);
+    return true;
+}
+
+TEST(h2_split_frame_across_reads) {
+    // The same frame delivered in two reads must be parsed exactly once
+    Http2Connection conn([](const HttpRequest&) { return HttpResponse{}; });
+    feed(conn, handshake_bytes());
+
+    auto ping = make_frame(0x6, 0, 0, std::string(8, 'p'));
+    auto first = parse_frames(feed(conn, ping.substr(0, 5)));
+    ASSERT_TRUE(first.empty());
+
+    auto second = parse_frames(feed(conn, ping.substr(5)));
+    ASSERT_EQ(second.size(), 1u);
+    ASSERT_EQ(second[0].type, 0x6);
+    ASSERT_TRUE((second[0].flags & 0x1) != 0);
+    ASSERT_TRUE(conn.is_alive());
+    return true;
+}
+
+TEST(h2_duplicate_pseudo_header_rejected) {
+    bool called = false;
+    Http2Connection conn([&](const HttpRequest&) { called = true; return HttpResponse{}; });
+
+    HPACKEncoder enc;
+    auto block = enc.encode({{":method", "GET"}, {":method", "POST"},
+                             {":scheme", "https"}, {":path", "/"}});
+    auto frames = parse_frames(feed(conn, handshake_bytes() + make_frame(0x1, 0x5, 1, block)));
+    ASSERT_FALSE(called);
+    ASSERT_TRUE(conn.is_alive());
+    ASSERT_EQ(frames.back().type, 0x3); // RST_STREAM
+    return true;
+}
+
+TEST(h2_empty_pseudo_header_rejected) {
+    bool called = false;
+    Http2Connection conn([&](const HttpRequest&) { called = true; return HttpResponse{}; });
+
+    HPACKEncoder enc;
+    auto block = enc.encode({{":method", "GET"}, {":scheme", ""}, {":path", "/"}});
+    auto frames = parse_frames(feed(conn, handshake_bytes() + make_frame(0x1, 0x5, 1, block)));
+    ASSERT_FALSE(called);
+    ASSERT_TRUE(conn.is_alive());
+    ASSERT_EQ(frames.back().type, 0x3); // RST_STREAM
+    return true;
+}
+
+TEST(h2_host_authority_mismatch_rejected) {
+    bool called = false;
+    Http2Connection conn([&](const HttpRequest&) { called = true; return HttpResponse{}; });
+
+    HPACKEncoder enc;
+    auto block = request_headers_block(enc, "GET", "/", {{"host", "evil.example"}});
+    auto frames = parse_frames(feed(conn, handshake_bytes() + make_frame(0x1, 0x5, 1, block)));
+    ASSERT_FALSE(called);
+    ASSERT_TRUE(conn.is_alive());
+    ASSERT_EQ(frames.back().type, 0x3); // RST_STREAM
+    return true;
+}
+
+TEST(h2_host_authority_match_is_case_insensitive) {
+    bool called = false;
+    Http2Connection conn([&](const HttpRequest&) { called = true; return HttpResponse{}; });
+
+    HPACKEncoder enc;
+    // :authority is "localhost" in the helper
+    auto block = request_headers_block(enc, "GET", "/", {{"host", "LOCALHOST"}});
+    feed(conn, handshake_bytes() + make_frame(0x1, 0x5, 1, block));
+    ASSERT_TRUE(called);
+    ASSERT_TRUE(conn.is_alive());
+    return true;
+}
+
 TEST(h2_head_request_has_no_body) {
     Http2Connection conn([](const HttpRequest&) {
         HttpResponse resp;

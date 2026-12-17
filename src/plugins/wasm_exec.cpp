@@ -23,6 +23,7 @@ std::optional<Value> WasmInterpreter::Impl::call_export(std::string_view name) {
         return std::nullopt;
     }
     size_t fuel = 1'000'000;
+    frame_values = 0;
     auto deadline = std::chrono::steady_clock::now() + timeout;
     auto result = invoke(index, {}, 0, fuel, deadline);
     if (!result && error.empty()) fail("function invocation failed");
@@ -56,15 +57,30 @@ std::optional<Value> WasmInterpreter::Impl::invoke(
             return std::nullopt;
         }
     }
+    // Setting up a frame is proportional to its local count, so the cost is
+    // charged -- and both budgets are checked -- *before* anything is
+    // allocated. Otherwise deep recursion into a function with many locals is
+    // a cheap way to allocate memory the budget never accounts for.
+    const size_t frame_cost = args.size() + bodies[body_index].locals.size();
+    if (frame_cost > fuel) {
+        fail("WebAssembly execution budget exhausted");
+        return std::nullopt;
+    }
+    if (frame_cost > MAX_FRAME_STACK_VALUES - frame_values) {
+        fail("WebAssembly frame stack memory limit exceeded");
+        return std::nullopt;
+    }
+    fuel -= frame_cost;
+    frame_values += frame_cost;
+
     auto locals = std::move(args);
-    // Setting up a frame is proportional to the local count, so it must cost
-    // fuel: otherwise deep recursion into a function with many locals is a
-    // cheap way to allocate memory the budget never accounts for.
-    fuel -= std::min<size_t>(fuel, bodies[body_index].locals.size());
+    locals.reserve(frame_cost);
     for (ValueType local_type : bodies[body_index].locals) {
         locals.push_back({local_type, 0});
     }
-    return execute(bodies[body_index], type, std::move(locals), depth, fuel, deadline);
+    auto result = execute(bodies[body_index], type, std::move(locals), depth, fuel, deadline);
+    frame_values -= frame_cost;
+    return result;
 }
 
 std::optional<Value> WasmInterpreter::Impl::execute(

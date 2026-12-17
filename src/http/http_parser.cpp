@@ -113,12 +113,19 @@ HttpParser::State HttpParser::feed(std::span<const char> data) {
     if (!headers_done_) {
         // Look for end of headers
         auto header_end = buffer_.find("\r\n\r\n");
+
+        // Enforce the header section size limit before any parsing, regardless of
+        // whether the terminator has arrived: a complete oversized header section
+        // delivered in a single feed must be rejected too.
+        size_t header_section_size = (header_end == std::string::npos)
+                                         ? buffer_.size()
+                                         : header_end;
+        if (header_section_size > MAX_HEADER_SECTION_SIZE) {
+            error_ = "Headers too large";
+            return State::ERROR;
+        }
+
         if (header_end == std::string::npos) {
-            // Check if buffer is too large (possible attack)
-            if (buffer_.size() > 16 * 1024) {
-                error_ = "Headers too large";
-                return State::ERROR;
-            }
             return State::INCOMPLETE;
         }
 

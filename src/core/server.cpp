@@ -197,15 +197,18 @@ bool Server::start() {
         }
     }
 
-    // Apply security restrictions
-    if (!apply_security()) {
-        LOG_ERROR("Failed to apply security restrictions");
+    // Setup listener first: socket(), bind() to a privileged port and
+    // epoll_create1() all need the privileges and the syscalls that the next
+    // step takes away. The HTTP/3 UDP socket is created by the dispatcher
+    // above, which is also before the drop.
+    if (!setup_listener()) {
+        LOG_ERROR("Failed to setup listener");
         return false;
     }
 
-    // Setup listener
-    if (!setup_listener()) {
-        LOG_ERROR("Failed to setup listener");
+    // Apply security restrictions once every privileged resource is in place
+    if (!apply_security()) {
+        LOG_ERROR("Failed to apply security restrictions");
         return false;
     }
 
@@ -487,8 +490,9 @@ bool Server::apply_security() {
     // --- Drop privileges: setgroups, setgid, then setuid (order matters!) ---
     // This must happen AFTER bind(), TLS cert loading, and chroot().
     // Fail closed: a failed drop must never leave the server running as root.
-    if (config_.drop_gid >= 0) {
-        gid_t gid = static_cast<gid_t>(config_.drop_gid);
+    // Supplementary groups survive setuid(), so they must be dropped whenever
+    // either identity changes -- not only when a GID was configured.
+    if (config_.drop_gid >= 0 || config_.drop_uid >= 0) {
         if (setgroups(0, nullptr) != 0) {
             if (geteuid() == 0) {
                 LOG_ERROR("Failed to clear supplementary groups: " + js::safe_strerror(errno));
@@ -497,6 +501,9 @@ bool Server::apply_security() {
             // Not root: clearing groups is not permitted (EPERM), keep going.
             LOG_WARN("Cannot clear supplementary groups (not root): " + js::safe_strerror(errno));
         }
+    }
+    if (config_.drop_gid >= 0) {
+        gid_t gid = static_cast<gid_t>(config_.drop_gid);
         if (setgid(gid) != 0) {
             LOG_ERROR("Failed to setgid(" + std::to_string(gid) + "): " + js::safe_strerror(errno));
             return false;
@@ -549,6 +556,14 @@ bool Server::apply_security() {
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 1),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_bind, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_listen, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getsockname, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getpeername, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_connect, 0, 1),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_setsockopt, 0, 1),
@@ -559,6 +574,8 @@ bool Server::apply_security() {
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 
             // Allow epoll
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_epoll_create1, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_epoll_wait, 0, 1),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_epoll_ctl, 0, 1),
@@ -684,16 +701,18 @@ bool Server::apply_security() {
             .filter = filter,
         };
 
-        // Allow ourselves to install the filter
-        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0) {
-            if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) == 0) {
-                LOG_INFO("seccomp BPF filter installed: syscall allowlist active");
-            } else {
-                LOG_WARN("Failed to install seccomp filter: " + js::safe_strerror(errno));
-            }
-        } else {
-            LOG_WARN("Failed to set PR_SET_NO_NEW_PRIVS: " + js::safe_strerror(errno));
+        // Allow ourselves to install the filter. The sandbox was requested by
+        // the configuration, so a failure here is fatal: continuing would run
+        // the server with the operator believing it is confined.
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+            LOG_ERROR("Failed to set PR_SET_NO_NEW_PRIVS: " + js::safe_strerror(errno));
+            return false;
         }
+        if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0) {
+            LOG_ERROR("Failed to install seccomp filter: " + js::safe_strerror(errno));
+            return false;
+        }
+        LOG_INFO("seccomp BPF filter installed: syscall allowlist active");
     }
 #endif
 

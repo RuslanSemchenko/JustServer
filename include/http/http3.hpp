@@ -3,6 +3,7 @@
 #include "http/http_parser.hpp"
 #include "net/stream.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -56,6 +57,26 @@ struct QuicTransportParams {
     bool disable_active_migration = true;
 };
 
+// Aggregate budget for request bodies buffered in memory by HTTP/3.
+// The per-stream limit (max_request_size_bytes) alone does not bound memory
+// because a peer may open many concurrent bidirectional streams, so the
+// buffered bytes are also accounted per connection and process-wide.
+struct Http3BodyBudget {
+    static constexpr size_t max_connection_bytes = 16 * 1024 * 1024;   // 16 MiB
+    static constexpr size_t max_global_bytes = 256 * 1024 * 1024;      // 256 MiB
+
+    enum class Result { ok, connection_limit, global_limit };
+
+    // Account for `length` additional buffered bytes. On success both counters
+    // are increased; on failure neither counter is modified.
+    static Result reserve(size_t& connection_bytes, std::atomic<size_t>& global_bytes,
+                          size_t length);
+
+    // Give back up to `length` previously reserved bytes.
+    static void release(size_t& connection_bytes, std::atomic<size_t>& global_bytes,
+                        size_t length);
+};
+
 // A single QUIC connection handling HTTP/3
 class Http3Connection {
 public:
@@ -102,6 +123,11 @@ public:
     uint64_t bytes_sent() const { return bytes_sent_; }
     uint64_t bytes_received() const { return bytes_received_; }
     uint64_t streams_opened() const { return streams_opened_; }
+    size_t buffered_body_bytes() const { return buffered_body_bytes_; }
+    std::chrono::steady_clock::time_point created_at() const { return created_at_; }
+
+    // Process-wide counter of request body bytes buffered by all connections.
+    static std::atomic<size_t>& global_buffered_body_bytes();
 
 private:
     friend class QuicDispatcher;
@@ -149,6 +175,7 @@ private:
         bool headers_complete = false;
         bool data_complete = false;
         bool response_submitted = false;
+        size_t accounted_body_bytes = 0;
     };
 
     struct ResponseBody {
@@ -176,6 +203,12 @@ private:
     std::unordered_map<int64_t, std::unique_ptr<ResponseBody>> response_bodies_;
     bool alive_ = true;
     bool handshake_complete_ = false;
+
+    // Aggregate request body buffering accounting
+    void release_stream_body_budget(StreamContext& stream);
+    size_t buffered_body_bytes_ = 0;
+
+    std::chrono::steady_clock::time_point created_at_ = std::chrono::steady_clock::now();
 
     // Stats
     uint64_t bytes_sent_ = 0;
@@ -226,6 +259,24 @@ public:
     // Periodic maintenance (retransmissions, idle timeout cleanup)
     void tick();
 
+    // Cheap mitigation against Initial-packet floods with unknown DCIDs: cap
+    // how many new handshakes a single source address may start per second.
+    // A full QUIC Retry / address validation token exchange is a separate task.
+    static constexpr size_t max_handshakes_per_ip_per_second = 32;
+    // Connections that never complete the handshake are reclaimed quickly.
+    static constexpr std::chrono::seconds handshake_timeout{5};
+
+    struct HandshakeRate {
+        std::chrono::steady_clock::time_point window_start{};
+        size_t count = 0;
+    };
+
+    // Token-bucket style check over a one second window; returns false when the
+    // source address exceeded its handshake rate.
+    static bool allow_handshake(HandshakeRate& rate,
+                                std::chrono::steady_clock::time_point now,
+                                size_t max_per_second = max_handshakes_per_ip_per_second);
+
     // Stats
     int socket_fd() const { return udp_fd_; }
     size_t active_connections() const;
@@ -264,6 +315,7 @@ private:
                        QuicConnectionIdHash> connections_;
     std::unordered_map<QuicConnectionId, Http3Connection*,
                        QuicConnectionIdHash> cid_routes_;
+    std::unordered_map<std::string, HandshakeRate> handshake_rates_;
     mutable std::mutex connections_mutex_;
 
     // Stats

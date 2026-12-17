@@ -84,6 +84,8 @@ std::string Http2Connection::build_settings_frame(bool ack) {
         payload.append(reinterpret_cast<const char*>(&net_val), 4);
     };
 
+    add_setting(H2Setting::HEADER_TABLE_SIZE,
+                static_cast<uint32_t>(HPACKDecoder::LOCAL_MAX_HEADER_TABLE_SIZE));
     add_setting(H2Setting::ENABLE_PUSH, 0);
     add_setting(H2Setting::MAX_CONCURRENT_STREAMS, LOCAL_MAX_CONCURRENT_STREAMS);
     add_setting(H2Setting::INITIAL_WINDOW_SIZE, LOCAL_INITIAL_WINDOW_SIZE);

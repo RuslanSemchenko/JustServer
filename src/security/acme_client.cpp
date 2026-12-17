@@ -1,4 +1,5 @@
 #include "security/acme_client.hpp"
+#include "acme_internal.hpp"
 #include "core/logger.hpp"
 
 #include <openssl/evp.h>
@@ -62,6 +63,11 @@ bool AcmeClient::initialize() {
         config_.authorization_timeout.count() <= 0 ||
         config_.poll_interval.count() <= 0) {
         LOG_ERROR("ACME: invalid directory, domain list, or polling timeout");
+        return false;
+    }
+    // The directory bootstraps every other endpoint, so it must be https.
+    if (!acme_detail::secure_acme_url(config_.directory_url)) {
+        LOG_ERROR("ACME: directory URL must use https: " + config_.directory_url);
         return false;
     }
     for (const auto& domain : config_.domains) {

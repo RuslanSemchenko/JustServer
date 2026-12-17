@@ -22,6 +22,11 @@ private:
     // Returns std::nullopt if path traversal is detected
     std::optional<std::filesystem::path> resolve_path(std::string_view uri_path) const;
 
+    // Canonicalize an already constructed filesystem path (e.g. directory +
+    // index file) and verify it stays inside the document root.
+    // Returns std::nullopt if it escapes the root (symlinked index file)
+    std::optional<std::filesystem::path> resolve_within_root(const std::filesystem::path& path) const;
+
     // Get MIME type for a file extension
     std::string_view mime_type(std::string_view extension) const;
 

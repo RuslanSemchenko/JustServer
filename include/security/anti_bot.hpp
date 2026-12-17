@@ -65,6 +65,9 @@ public:
         double rate = 10.0;           // Tokens per second
         double burst = 50.0;          // Maximum bucket capacity
         std::chrono::seconds window{60}; // Cleanup window for idle buckets
+        // Hard cap on tracked keys: a flood of unique IPs must not grow the
+        // map without bound
+        size_t max_buckets = 100000;
     };
 
     TokenBucketLimiter();
@@ -86,6 +89,9 @@ public:
     // Cleanup expired buckets
     void cleanup();
 
+    // Number of currently tracked keys (bounded by Config::max_buckets)
+    size_t bucket_count() const;
+
     // Stats
     uint64_t total_allowed() const { return total_allowed_.load(); }
     uint64_t total_rejected() const { return total_rejected_.load(); }
@@ -98,11 +104,18 @@ private:
         std::chrono::steady_clock::time_point last_refill;
     };
 
+    // How often allow() runs the internal cleanup pass
+    static constexpr std::chrono::seconds CLEANUP_INTERVAL{5};
+
     void refill(Bucket& bucket) const;
+    // Both require mutex_ to be held by the caller
+    void cleanup_locked();
+    void enforce_capacity_locked();
 
     Config config_;
     mutable std::mutex mutex_;
     std::unordered_map<std::string, Bucket> buckets_;
+    std::chrono::steady_clock::time_point last_cleanup_{std::chrono::steady_clock::now()};
     std::atomic<uint64_t> total_allowed_{0};
     std::atomic<uint64_t> total_rejected_{0};
 };
@@ -147,6 +160,8 @@ public:
     struct Config {
         int difficulty = 18;          // Number of leading zero bits required
         std::chrono::seconds challenge_ttl{300}; // 5 minute challenge validity
+        // Hard cap on simultaneously active challenges (fail closed above it)
+        size_t max_active_challenges = 10000;
     };
 
     PowChallenge();
@@ -158,6 +173,8 @@ public:
         int difficulty;
         std::string challenge_id;
     };
+    // Returns a challenge with an empty challenge_id when the active challenge
+    // table is full: such a challenge can never be solved (fail closed).
     Challenge generate_challenge(const std::string& client_ip);
 
     // Verify a PoW solution (non-const: consumes the challenge to prevent replay)
@@ -167,12 +184,27 @@ public:
     // Generate the challenge HTML page
     HttpResponse generate_challenge_page(const Challenge& challenge) const;
 
+    // Number of challenges still pending (bounded by Config::max_active_challenges)
+    size_t active_count() const;
+
 private:
+    struct ChallengeEntry {
+        Challenge challenge;
+        std::chrono::steady_clock::time_point created;
+    };
+
+    // How often generate_challenge() drops expired challenges
+    static constexpr std::chrono::seconds CLEANUP_INTERVAL{5};
+
+    // Requires mutex_ to be held by the caller
+    void cleanup_locked();
+
     Config config_;
     std::string secret_;
 
     mutable std::mutex mutex_;
-    std::unordered_map<std::string, Challenge> active_challenges_;
+    std::unordered_map<std::string, ChallengeEntry> active_challenges_;
+    std::chrono::steady_clock::time_point last_cleanup_{std::chrono::steady_clock::now()};
 };
 
 // === Tarpit (Tar Pit / Teergrube) ===

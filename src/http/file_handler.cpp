@@ -64,7 +64,12 @@ HttpResponse FileHandler::serve(const HttpRequest& req) const {
     // Check if path is a directory, serve index file
     std::error_code ec;
     if (std::filesystem::is_directory(file_path, ec)) {
-        file_path = file_path / index_file_;
+        auto index_path = resolve_within_root(file_path / index_file_);
+        if (!index_path) {
+            LOG_WARN("Index file outside document root blocked: " + req.path);
+            return HttpResponse::make_error(403, "Access denied");
+        }
+        file_path = *index_path;
     }
 
     // Check file exists
@@ -161,6 +166,35 @@ std::optional<std::filesystem::path> FileHandler::resolve_path(std::string_view 
     return canonical;
 }
 
+std::optional<std::filesystem::path> FileHandler::resolve_within_root(const std::filesystem::path& path) const {
+    // Re-canonicalize: the index file may itself be a symlink pointing outside
+    // the document root, so the containment check must be repeated here.
+    std::error_code ec;
+    auto canonical = std::filesystem::canonical(path, ec);
+    if (ec) {
+        canonical = std::filesystem::weakly_canonical(path, ec);
+        if (ec) {
+            return std::nullopt;
+        }
+    }
+
+    auto canonical_root = std::filesystem::canonical(doc_root_, ec);
+    if (ec) {
+        canonical_root = std::filesystem::weakly_canonical(doc_root_, ec);
+        if (ec) return std::nullopt;
+    }
+
+    auto root_str = canonical_root.string();
+    auto path_str = canonical.string();
+
+    if (path_str != root_str && path_str.substr(0, root_str.size() + 1) != root_str + "/") {
+        LOG_WARN("Index path escapes document root: " + path_str + " outside " + root_str);
+        return std::nullopt;
+    }
+
+    return canonical;
+}
+
 std::string_view FileHandler::mime_type(std::string_view extension) const {
     std::string ext_lower(extension);
     std::transform(ext_lower.begin(), ext_lower.end(), ext_lower.begin(),
@@ -194,7 +228,12 @@ std::optional<FileHandler::SendfileInfo> FileHandler::resolve_for_sendfile(const
 
     std::error_code ec;
     if (std::filesystem::is_directory(file_path, ec)) {
-        file_path = file_path / index_file_;
+        auto index_path = resolve_within_root(file_path / index_file_);
+        if (!index_path) {
+            LOG_WARN("Index file outside document root blocked: " + req.path);
+            return std::nullopt;
+        }
+        file_path = *index_path;
     }
 
     if (!std::filesystem::exists(file_path, ec) || !std::filesystem::is_regular_file(file_path, ec)) {

@@ -1,4 +1,7 @@
 #include "security/acme_client.hpp"
+// The URL transport policy lives in the ACME internal header; it is included
+// directly so that it can be unit tested without a network.
+#include "../src/security/acme_internal.hpp"
 
 #include <arpa/inet.h>
 #include <algorithm>
@@ -442,11 +445,57 @@ void run_invalid_domain_test() {
     std::filesystem::remove_all(storage);
 }
 
+// ACME carries the account credentials and the issued certificate, so every
+// URL must be https. The only tolerated plaintext origin is loopback, which no
+// ordinary server configuration names.
+void run_url_scheme_test() {
+    using js::acme_detail::absolute_url;
+    using js::acme_detail::secure_acme_url;
+
+    assert(secure_acme_url("https://acme-v02.api.letsencrypt.org/directory"));
+    assert(!secure_acme_url("http://acme-v02.api.letsencrypt.org/directory"));
+    assert(!secure_acme_url("https://"));
+    assert(!secure_acme_url(""));
+    assert(!secure_acme_url("ftp://example.test/directory"));
+
+    // Test-only loopback exception, including the port form.
+    assert(secure_acme_url("http://127.0.0.1:8080/directory"));
+    assert(secure_acme_url("http://localhost/directory"));
+    // A host that merely starts with a loopback name is not loopback.
+    assert(!secure_acme_url("http://localhost.evil.test/directory"));
+    assert(!secure_acme_url("http://127.0.0.1.evil.test/directory"));
+
+    // The CA must not be able to downgrade an https conversation.
+    assert(!absolute_url("https://ca.test/directory", "http://ca.test/newOrder"));
+    assert(!absolute_url("https://ca.test/directory", "http://evil.test/newOrder"));
+    assert(absolute_url("https://ca.test/directory", "https://ca.test/newOrder") ==
+           "https://ca.test/newOrder");
+    assert(absolute_url("https://ca.test/acme/directory", "/newOrder") ==
+           "https://ca.test/newOrder");
+    // Relative references inherit the (secure) scheme of the base.
+    assert(absolute_url("https://ca.test/acme/directory", "newOrder") ==
+           "https://ca.test/acme/newOrder");
+    assert(!absolute_url("http://ca.test/directory", "newOrder"));
+
+    // A plaintext directory URL is refused before any request is made.
+    char storage_template[] = "/tmp/justserver-acme-scheme-XXXXXX";
+    char* storage = mkdtemp(storage_template);
+    assert(storage);
+    js::AcmeClient::Config config;
+    config.directory_url = "http://ca.test/directory";
+    config.domains = {"example.test"};
+    config.storage_path = storage;
+    js::AcmeClient client(std::move(config));
+    assert(!client.initialize());
+    std::filesystem::remove_all(storage);
+}
+
 } // namespace
 
 void run_acme_tests() {
     run_account_registration_test();
     run_full_order_test();
     run_invalid_domain_test();
+    run_url_scheme_test();
     std::cout << "  [PASS] ACME registration, HTTP-01 order, SAN certificate, and validation\n";
 }

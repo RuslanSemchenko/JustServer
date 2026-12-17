@@ -22,14 +22,16 @@ void DDoSGuard::refill_tokens(IpEntry& entry) const {
 }
 
 bool DDoSGuard::allow_connection(std::string_view ip) {
-    // Check global connection limit first
+    std::lock_guard lock(mutex_);
+
+    // Check the global connection limit under the same lock that performs the
+    // increment, otherwise a concurrent burst can overshoot the limit.
     if (total_connections_.load(std::memory_order_relaxed) >= config_.max_total_connections) {
         LOG_WARN("DDoS guard: global connection limit reached (" +
                  std::to_string(config_.max_total_connections) + ")");
         return false;
     }
 
-    std::lock_guard lock(mutex_);
     auto key = std::string(ip);
     auto& entry = connections_[key];
     entry.last_seen = std::chrono::steady_clock::now();

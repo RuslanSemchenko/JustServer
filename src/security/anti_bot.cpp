@@ -256,8 +256,18 @@ void TokenBucketLimiter::refill(Bucket& bucket) const {
 bool TokenBucketLimiter::allow(const std::string& key) {
     std::lock_guard lock(mutex_);
 
+    // Bounded state: drop idle buckets from time to time instead of relying on
+    // an external cleanup() that nobody calls.
+    auto now = std::chrono::steady_clock::now();
+    if (now - last_cleanup_ >= CLEANUP_INTERVAL) {
+        cleanup_locked();
+        last_cleanup_ = now;
+    }
+
     auto it = buckets_.find(key);
     if (it == buckets_.end()) {
+        enforce_capacity_locked();
+
         // New bucket
         Bucket b;
         b.tokens = config_.burst - 1.0; // Consume first token
@@ -313,6 +323,11 @@ void TokenBucketLimiter::set_rate(const std::string& key, double rate, double bu
 
 void TokenBucketLimiter::cleanup() {
     std::lock_guard lock(mutex_);
+    cleanup_locked();
+    last_cleanup_ = std::chrono::steady_clock::now();
+}
+
+void TokenBucketLimiter::cleanup_locked() {
     auto now = std::chrono::steady_clock::now();
 
     for (auto it = buckets_.begin(); it != buckets_.end(); ) {
@@ -324,6 +339,27 @@ void TokenBucketLimiter::cleanup() {
             ++it;
         }
     }
+}
+
+// Make room for one more bucket, never exceeding the hard cap. Idle buckets go
+// first; if everything is fresh, the least recently used entries are evicted.
+void TokenBucketLimiter::enforce_capacity_locked() {
+    if (config_.max_buckets == 0) return;
+    if (buckets_.size() < config_.max_buckets) return;
+
+    cleanup_locked();
+    while (buckets_.size() >= config_.max_buckets) {
+        auto oldest = buckets_.begin();
+        for (auto it = buckets_.begin(); it != buckets_.end(); ++it) {
+            if (it->second.last_refill < oldest->second.last_refill) oldest = it;
+        }
+        buckets_.erase(oldest);
+    }
+}
+
+size_t TokenBucketLimiter::bucket_count() const {
+    std::lock_guard lock(mutex_);
+    return buckets_.size();
 }
 
 // === JS Challenge ===
@@ -440,8 +476,42 @@ PowChallenge::Challenge PowChallenge::generate_challenge(const std::string& clie
     ch.challenge_id = sha256_hex(client_ip + "|" + ch.nonce + "|" + secret_);
 
     std::lock_guard lock(mutex_);
-    active_challenges_[ch.challenge_id] = ch;
+
+    auto now = std::chrono::steady_clock::now();
+    if (now - last_cleanup_ >= CLEANUP_INTERVAL) {
+        cleanup_locked();
+        last_cleanup_ = now;
+    }
+
+    if (config_.max_active_challenges > 0 &&
+        active_challenges_.size() >= config_.max_active_challenges) {
+        cleanup_locked();
+        if (active_challenges_.size() >= config_.max_active_challenges) {
+            // Fail closed: hand out an unsolvable challenge rather than grow
+            LOG_WARN("PoW: active challenge table full, refusing to store challenge");
+            ch.challenge_id.clear();
+            return ch;
+        }
+    }
+
+    active_challenges_[ch.challenge_id] = ChallengeEntry{ch, now};
     return ch;
+}
+
+void PowChallenge::cleanup_locked() {
+    auto now = std::chrono::steady_clock::now();
+    for (auto it = active_challenges_.begin(); it != active_challenges_.end(); ) {
+        if (now - it->second.created > config_.challenge_ttl) {
+            it = active_challenges_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+size_t PowChallenge::active_count() const {
+    std::lock_guard lock(mutex_);
+    return active_challenges_.size();
 }
 
 bool PowChallenge::verify_solution(const std::string& challenge_id,
@@ -451,7 +521,13 @@ bool PowChallenge::verify_solution(const std::string& challenge_id,
     auto it = active_challenges_.find(challenge_id);
     if (it == active_challenges_.end()) return false;
 
-    const std::string& nonce = it->second.nonce;
+    // Expired challenges are rejected and dropped
+    if (std::chrono::steady_clock::now() - it->second.created > config_.challenge_ttl) {
+        active_challenges_.erase(it);
+        return false;
+    }
+
+    const std::string& nonce = it->second.challenge.nonce;
 
     // Verify: SHA256(nonce + solution) has required leading zero bits
     std::string input = nonce + solution;

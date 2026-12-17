@@ -78,6 +78,12 @@ class HPACKDecoder {
 public:
     HPACKDecoder();
 
+    // Largest dynamic table we accept; also advertised as SETTINGS_HEADER_TABLE_SIZE
+    static constexpr size_t LOCAL_MAX_HEADER_TABLE_SIZE = 4096;
+
+    // Maximum number of Dynamic Table Size Updates allowed per block (RFC 7541 Section 4.2)
+    static constexpr size_t MAX_TABLE_SIZE_UPDATES_PER_BLOCK = 2;
+
     // Decode a header block
     std::optional<std::vector<std::pair<std::string, std::string>>>
     decode(std::span<const uint8_t> data);
@@ -106,7 +112,7 @@ private:
 
     std::vector<TableEntry> dynamic_table_;
     size_t dynamic_table_size_ = 0;
-    size_t max_dynamic_table_size_ = 4096;
+    size_t max_dynamic_table_size_ = LOCAL_MAX_HEADER_TABLE_SIZE;
 
     void add_to_dynamic_table(std::string name, std::string value);
     std::optional<std::pair<std::string, std::string>> lookup(size_t index) const;
@@ -183,7 +189,13 @@ public:
     static constexpr uint32_t LOCAL_MAX_FRAME_SIZE = 16384;
     static constexpr size_t MAX_HEADER_BLOCK_SIZE = 64 * 1024;
 
+    // Most un-parsed input we ever keep: one frame header plus one incomplete frame
+    static constexpr size_t MAX_BUFFERED_INPUT = 9 + static_cast<size_t>(LOCAL_MAX_FRAME_SIZE);
+
 private:
+    // Consume whatever is currently in buffer_ (preface and complete frames)
+    std::string process_buffer();
+
     // Parse a frame from buffer
     std::optional<H2Frame> parse_frame();
 

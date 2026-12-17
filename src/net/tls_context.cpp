@@ -101,9 +101,11 @@ bool TLSContext::init(const std::string& cert_path, const std::string& key_path)
     SSL_CTX_set_alpn_select_cb(new_ctx, alpn_select_callback, nullptr);
     install_ja3_client_hello_capture(new_ctx);
 
-    // Load certificate
-    if (SSL_CTX_use_certificate_file(new_ctx, cert_path.c_str(), SSL_FILETYPE_PEM) != 1) {
-        LOG_ERROR("Failed to load certificate: " + cert_path);
+    // Load the certificate together with any intermediates that follow it in
+    // the file: clients that do not already know the issuer cannot build a
+    // chain from the leaf alone, and ACME stores the full chain in cert.pem.
+    if (SSL_CTX_use_certificate_chain_file(new_ctx, cert_path.c_str()) != 1) {
+        LOG_ERROR("Failed to load certificate chain: " + cert_path);
         SSL_CTX_free(new_ctx);
         return false;
     }

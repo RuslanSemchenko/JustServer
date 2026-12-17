@@ -186,9 +186,23 @@ TEST(waf_body_inspection_limit) {
     req.method_str = "POST";
     // Create a large body with attack at the very end (beyond limit)
     req.body = std::string(200000, 'A') + "<script>alert(1)</script>";
-    // With default 128KB limit, the attack should be beyond inspection range
+    // Behavior change (security audit): a body larger than the inspection limit
+    // is no longer scanned partially - it is rejected, so the payload hidden
+    // past the limit cannot slip through unscanned.
     auto v = waf.inspect(req, 131072);
-    // The attack is at offset 200000, beyond the 128KB limit
+    ASSERT_TRUE(v.blocked);
+    ASSERT_TRUE(v.reason.find("inspection limit") != std::string::npos);
+    return true;
+}
+
+TEST(waf_body_at_inspection_limit_is_scanned) {
+    WAF waf;
+    auto req = make_req("/upload");
+    req.method = HttpMethod::POST;
+    req.method_str = "POST";
+    // A body exactly at the limit is still inspected normally and passes
+    req.body = std::string(1024, 'A');
+    auto v = waf.inspect(req, 1024);
     ASSERT_FALSE(v.blocked);
     return true;
 }

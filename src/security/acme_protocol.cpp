@@ -69,16 +69,29 @@ void sleep_before_poll(const HttpClientResponse& response,
 }
 
 std::optional<std::string> absolute_url(std::string_view base, std::string_view reference) {
-    if (reference.starts_with("https://") || reference.starts_with("http://"))
+    if (reference.starts_with("https://") || reference.starts_with("http://")) {
+        // A response from the CA must not be able to move the conversation to
+        // plaintext, nor to downgrade an https base to http.
+        if (!secure_acme_url(reference)) return std::nullopt;
+        if (base.starts_with("https://") && !reference.starts_with("https://"))
+            return std::nullopt;
         return std::string(reference);
+    }
     auto parsed = HttpClient::parse_url(base);
     if (!parsed) return std::nullopt;
     auto origin = parsed->scheme + "://" + parsed->host_header();
-    if (reference.empty()) return std::string(base);
-    if (reference.front() == '/') return origin + std::string(reference);
-    auto slash = parsed->target.rfind('/');
-    std::string path = slash == std::string::npos ? "/" : parsed->target.substr(0, slash + 1);
-    return origin + path + std::string(reference);
+    std::string resolved;
+    if (reference.empty()) {
+        resolved = std::string(base);
+    } else if (reference.front() == '/') {
+        resolved = origin + std::string(reference);
+    } else {
+        auto slash = parsed->target.rfind('/');
+        std::string path = slash == std::string::npos ? "/" : parsed->target.substr(0, slash + 1);
+        resolved = origin + path + std::string(reference);
+    }
+    if (!secure_acme_url(resolved)) return std::nullopt;
+    return resolved;
 }
 
 } // namespace acme_detail

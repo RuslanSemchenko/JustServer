@@ -62,7 +62,32 @@ bool Http2Connection::has_pending_output() const {
 std::string Http2Connection::process_input(std::span<const char> data) {
     if (goaway_sent_) return {};
 
-    buffer_.append(data.data(), data.size());
+    std::string output;
+
+    // Feed the input in bounded slices so that buffer_ never holds more than one
+    // incomplete frame on top of what has already been parsed
+    size_t offset = 0;
+    do {
+        if (buffer_.size() >= MAX_BUFFERED_INPUT) {
+            // The peer keeps sending without ever completing a frame
+            buffer_.clear();
+            buffer_.shrink_to_fit();
+            output += build_goaway(H2Error::PROTOCOL_ERROR, "Unparsed input limit exceeded");
+            break;
+        }
+
+        size_t take = std::min(MAX_BUFFERED_INPUT - buffer_.size(), data.size() - offset);
+        buffer_.append(data.data() + offset, take);
+        offset += take;
+
+        output += process_buffer();
+    } while (offset < data.size() && !goaway_sent_);
+
+    if (buffer_.empty()) buffer_.shrink_to_fit();
+    return output;
+}
+
+std::string Http2Connection::process_buffer() {
     std::string output;
 
     // Check for client preface
@@ -336,7 +361,12 @@ std::string Http2Connection::finish_header_block(H2Stream& stream) {
     }
 
     // Build HttpRequest from decoded headers
+    bool has_method = false;
+    bool has_path = false;
     bool has_scheme = false;
+    bool has_authority = false;
+    std::string authority;
+    std::string scheme;
     bool regular_seen = false;
     for (const auto& [name, value] : *decoded) {
         if (!name.empty() && name[0] == ':') {
@@ -345,8 +375,21 @@ std::string Http2Connection::finish_header_block(H2Stream& stream) {
                 streams_.erase(stream_id);
                 return build_rst_stream(stream_id, H2Error::PROTOCOL_ERROR);
             }
-            if (name == ":method") stream.request.method_str = value;
+            if (name == ":method") {
+                // A repeated pseudo-header is malformed (RFC 9113 Section 8.3)
+                if (has_method) {
+                    streams_.erase(stream_id);
+                    return build_rst_stream(stream_id, H2Error::PROTOCOL_ERROR);
+                }
+                has_method = true;
+                stream.request.method_str = value;
+            }
             else if (name == ":path") {
+                if (has_path) {
+                    streams_.erase(stream_id);
+                    return build_rst_stream(stream_id, H2Error::PROTOCOL_ERROR);
+                }
+                has_path = true;
                 stream.request.uri = value;
                 stream.request.path = value;
                 auto qmark = value.find('?');
@@ -355,8 +398,23 @@ std::string Http2Connection::finish_header_block(H2Stream& stream) {
                     stream.request.query_string = value.substr(qmark + 1);
                 }
             }
-            else if (name == ":authority") stream.request.headers["Host"] = value;
-            else if (name == ":scheme") has_scheme = true;
+            else if (name == ":authority") {
+                if (has_authority) {
+                    streams_.erase(stream_id);
+                    return build_rst_stream(stream_id, H2Error::PROTOCOL_ERROR);
+                }
+                has_authority = true;
+                authority = value;
+                stream.request.headers["Host"] = value;
+            }
+            else if (name == ":scheme") {
+                if (has_scheme) {
+                    streams_.erase(stream_id);
+                    return build_rst_stream(stream_id, H2Error::PROTOCOL_ERROR);
+                }
+                has_scheme = true;
+                scheme = value;
+            }
             else {
                 // Unknown pseudo-header (e.g. :protocol without extended CONNECT support)
                 streams_.erase(stream_id);
@@ -387,10 +445,21 @@ std::string Http2Connection::finish_header_block(H2Stream& stream) {
 
     stream.request.method = parse_method(stream.request.method_str);
     if (stream.request.method_str.empty() ||
-        (stream.request.method_str != "CONNECT" && (stream.request.uri.empty() || !has_scheme))) {
-        // Mandatory pseudo-headers missing: malformed request
+        (stream.request.method_str != "CONNECT" &&
+         (stream.request.uri.empty() || !has_scheme || scheme.empty()))) {
+        // Mandatory pseudo-headers missing or empty: malformed request
         streams_.erase(stream_id);
         return build_rst_stream(stream_id, H2Error::PROTOCOL_ERROR);
+    }
+
+    // A host field that disagrees with :authority is malformed (RFC 9113 Section 8.3.1)
+    if (has_authority) {
+        auto host = stream.request.headers.find("host");
+        if (host != stream.request.headers.end() &&
+            to_lower_copy(host->second) != to_lower_copy(authority)) {
+            streams_.erase(stream_id);
+            return build_rst_stream(stream_id, H2Error::PROTOCOL_ERROR);
+        }
     }
 
     stream.request.version = "HTTP/2";

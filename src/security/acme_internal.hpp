@@ -239,6 +239,31 @@ private:
     size_t position_ = 0;
 };
 
+// Transport policy for every ACME URL. The protocol carries the account
+// credentials, the authorization tokens and the issued certificate, so a
+// plaintext endpoint must never be contacted. The single exception is a
+// loopback origin, which exists only so that a local test harness can run
+// without TLS; a real server configuration always names a remote host.
+inline bool loopback_http_url(std::string_view url) {
+    constexpr std::string_view prefixes[] = {"http://127.0.0.1", "http://localhost"};
+    for (std::string_view prefix : prefixes) {
+        if (!url.starts_with(prefix)) continue;
+        // The authority must end here, otherwise "http://localhost.evil.test"
+        // would pass as loopback.
+        auto rest = url.substr(prefix.size());
+        if (rest.empty() || rest.front() == '/' || rest.front() == ':' ||
+            rest.front() == '?' || rest.front() == '#') {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool secure_acme_url(std::string_view url) {
+    if (url.starts_with("https://")) return url.size() > std::string_view("https://").size();
+    return loopback_http_url(url);
+}
+
 // Defined in acme_jose.cpp
 std::string json_string(std::string_view value);
 std::string encode_base64url(std::string_view data);

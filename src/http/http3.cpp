@@ -59,7 +59,57 @@ size_t QuicConnectionIdHash::operator()(const QuicConnectionId& cid) const {
     return h;
 }
 
+// === Http3BodyBudget ===
+
+Http3BodyBudget::Result Http3BodyBudget::reserve(size_t& connection_bytes,
+                                                 std::atomic<size_t>& global_bytes,
+                                                 size_t length) {
+    if (length > max_connection_bytes ||
+        connection_bytes > max_connection_bytes - length) {
+        return Result::connection_limit;
+    }
+    size_t current = global_bytes.load(std::memory_order_relaxed);
+    for (;;) {
+        if (length > max_global_bytes || current > max_global_bytes - length) {
+            return Result::global_limit;
+        }
+        if (global_bytes.compare_exchange_weak(current, current + length,
+                                               std::memory_order_relaxed)) {
+            break;
+        }
+    }
+    connection_bytes += length;
+    return Result::ok;
+}
+
+void Http3BodyBudget::release(size_t& connection_bytes,
+                              std::atomic<size_t>& global_bytes, size_t length) {
+    size_t amount = length < connection_bytes ? length : connection_bytes;
+    if (amount == 0) return;
+    connection_bytes -= amount;
+    size_t current = global_bytes.load(std::memory_order_relaxed);
+    for (;;) {
+        size_t next = current > amount ? current - amount : 0;
+        if (global_bytes.compare_exchange_weak(current, next,
+                                               std::memory_order_relaxed)) {
+            break;
+        }
+    }
+}
+
 // === Http3Connection ===
+
+std::atomic<size_t>& Http3Connection::global_buffered_body_bytes() {
+    static std::atomic<size_t> counter{0};
+    return counter;
+}
+
+void Http3Connection::release_stream_body_budget(StreamContext& stream) {
+    if (stream.accounted_body_bytes == 0) return;
+    Http3BodyBudget::release(buffered_body_bytes_, global_buffered_body_bytes(),
+                             stream.accounted_body_bytes);
+    stream.accounted_body_bytes = 0;
+}
 
 Http3Connection::Http3Connection(RequestHandler handler, const QuicTransportParams& params,
                                  std::string client_ip)
@@ -71,6 +121,11 @@ Http3Connection::Http3Connection(RequestHandler handler, const QuicTransportPara
 }
 
 Http3Connection::~Http3Connection() {
+    for (auto& [stream_id, stream] : streams_) {
+        (void)stream_id;
+        release_stream_body_budget(stream);
+    }
+    streams_.clear();
     if (h3_conn_) {
         nghttp3_conn_del(h3_conn_);
         h3_conn_ = nullptr;
@@ -528,6 +583,15 @@ Http3Connection* QuicDispatcher::create_connection(const QuicConnectionId& scid,
         return nullptr;
     }
 
+    // Initial packets with an unknown DCID allocate real state before the
+    // source address is validated. Until a full QUIC Retry exchange is
+    // implemented (separate task), bound the handshake rate per source address.
+    if (!allow_handshake(handshake_rates_[peer_addr],
+                         std::chrono::steady_clock::now())) {
+        LOG_WARN("HTTP/3: handshake rate limit reached for " + peer_addr);
+        return nullptr;
+    }
+
     auto conn = std::make_unique<Http3Connection>(handler_, config_.transport_params,
                                                   peer_addr);
     auto* ptr = conn.get();
@@ -585,11 +649,28 @@ void QuicDispatcher::register_connection_ids(Http3Connection* conn) {
     }
 }
 
+bool QuicDispatcher::allow_handshake(HandshakeRate& rate,
+                                     std::chrono::steady_clock::time_point now,
+                                     size_t max_per_second) {
+    if (rate.count == 0 || now - rate.window_start >= std::chrono::seconds(1)) {
+        rate.window_start = now;
+        rate.count = 0;
+    }
+    if (rate.count >= max_per_second) return false;
+    ++rate.count;
+    return true;
+}
+
 void QuicDispatcher::cleanup_idle() {
     std::lock_guard lock(connections_mutex_);
 
+    auto now = std::chrono::steady_clock::now();
     for (auto it = connections_.begin(); it != connections_.end(); ) {
-        if (!it->second->is_alive()) {
+        // Connections stuck in the handshake are released aggressively so that
+        // unvalidated Initial packets cannot pin state for the idle timeout.
+        bool handshake_expired = !it->second->is_handshake_complete() &&
+                                 now - it->second->created_at() >= handshake_timeout;
+        if (!it->second->is_alive() || handshake_expired) {
             LOG_DEBUG("HTTP/3: Cleaning up dead connection " + it->first.to_hex());
             auto* ptr = it->second.get();
             for (auto route = cid_routes_.begin(); route != cid_routes_.end();) {
@@ -600,6 +681,14 @@ void QuicDispatcher::cleanup_idle() {
                 }
             }
             it = connections_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    for (auto it = handshake_rates_.begin(); it != handshake_rates_.end(); ) {
+        if (now - it->second.window_start >= std::chrono::seconds(1)) {
+            it = handshake_rates_.erase(it);
         } else {
             ++it;
         }

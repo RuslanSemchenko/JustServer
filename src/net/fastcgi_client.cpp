@@ -7,14 +7,41 @@
 #include <cstring>
 #include <algorithm>
 #include <arpa/inet.h>
+#include <charconv>
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
 
 namespace js {
+
+namespace {
+
+// Apply a per-syscall timeout so a silent backend cannot block a worker forever
+bool set_socket_timeout(int fd, int option, std::chrono::milliseconds timeout) {
+    struct timeval tv{};
+    tv.tv_sec = static_cast<time_t>(timeout.count() / 1000);
+    tv.tv_usec = static_cast<suseconds_t>((timeout.count() % 1000) * 1000);
+    return setsockopt(fd, SOL_SOCKET, option, &tv, sizeof(tv)) == 0;
+}
+
+} // namespace
 
 FastCGIClient::FastCGIClient(std::string_view socket_path)
     : socket_path_(socket_path) {}
 
+void FastCGIClient::set_timeouts(std::chrono::milliseconds connect_timeout,
+                                   std::chrono::milliseconds response_timeout) {
+    if (connect_timeout.count() > 0) connect_timeout_ = connect_timeout;
+    if (response_timeout.count() > 0) response_timeout_ = response_timeout;
+}
+
 int FastCGIClient::connect_to_socket() {
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (socket_path_.size() >= sizeof(sockaddr_un::sun_path)) {
+        LOG_ERROR("FastCGI: socket path too long");
+        return -1;
+    }
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (fd < 0) {
         LOG_ERROR("FastCGI: failed to create socket");
         return -1;
@@ -24,8 +51,45 @@ int FastCGIClient::connect_to_socket() {
     addr.sun_family = AF_UNIX;
     std::strncpy(addr.sun_path, socket_path_.c_str(), sizeof(addr.sun_path) - 1);
 
+    // Non-blocking connect with a bounded wait
     if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
-        LOG_ERROR("FastCGI: failed to connect to " + socket_path_);
+        if (errno != EINPROGRESS) {
+            LOG_ERROR("FastCGI: failed to connect to " + socket_path_);
+            close(fd);
+            return -1;
+        }
+
+        struct pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        int pr = poll(&pfd, 1, static_cast<int>(connect_timeout_.count()));
+        if (pr <= 0) {
+            LOG_ERROR("FastCGI: connect timed out for " + socket_path_);
+            close(fd);
+            return -1;
+        }
+
+        int err = 0;
+        socklen_t err_len = sizeof(err);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &err_len) != 0 || err != 0) {
+            LOG_ERROR("FastCGI: failed to connect to " + socket_path_);
+            close(fd);
+            return -1;
+        }
+    }
+
+    // Back to blocking mode, but with send/receive timeouts bounding every call
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0) {
+        LOG_ERROR("FastCGI: failed to reset socket mode");
+        close(fd);
+        return -1;
+    }
+
+    auto io_timeout = std::min(IO_TIMEOUT, response_timeout_);
+    if (!set_socket_timeout(fd, SO_SNDTIMEO, io_timeout) ||
+        !set_socket_timeout(fd, SO_RCVTIMEO, io_timeout)) {
+        LOG_ERROR("FastCGI: failed to set socket timeouts");
         close(fd);
         return -1;
     }
@@ -153,12 +217,23 @@ std::optional<HttpResponse> FastCGIClient::send_request(
     // Empty STDIN to signal end
     packet += build_header(FCGI_STDIN, request_id, 0);
 
+    // Overall deadline for the whole exchange
+    auto deadline = Clock::now() + response_timeout_;
+
     // Send all at once
     auto total = packet.size();
     size_t sent = 0;
     while (sent < total) {
+        if (Clock::now() >= deadline) {
+            LOG_ERROR("FastCGI: deadline exceeded while sending request");
+            close(fd);
+            return std::nullopt;
+        }
         auto n = write(fd, packet.data() + sent, total - sent);
         if (n <= 0) {
+            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+                continue; // Per-call timeout or signal: re-check the deadline
+            }
             LOG_ERROR("FastCGI: write failed");
             close(fd);
             return std::nullopt;
@@ -167,7 +242,7 @@ std::optional<HttpResponse> FastCGIClient::send_request(
     }
 
     // Read response
-    auto raw_response = read_response(fd);
+    auto raw_response = read_response(fd, deadline);
     close(fd);
 
     if (!raw_response) return std::nullopt;
@@ -175,17 +250,47 @@ std::optional<HttpResponse> FastCGIClient::send_request(
     return parse_fcgi_response(*raw_response);
 }
 
-std::optional<std::string> FastCGIClient::read_response(int fd) {
+// Read exactly `length` bytes, bounded by the overall deadline.
+bool FastCGIClient::read_exact(int fd, char* buffer, size_t length, Clock::time_point deadline) {
+    size_t total_read = 0;
+    while (total_read < length) {
+        if (Clock::now() >= deadline) {
+            LOG_ERROR("FastCGI: deadline exceeded while reading response");
+            return false;
+        }
+        auto n = read(fd, buffer + total_read, length - total_read);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+            continue; // Per-call timeout or signal: re-check the deadline
+        }
+        if (n <= 0) return false;
+        total_read += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+std::optional<std::string> FastCGIClient::read_response(int fd, Clock::time_point deadline) {
     std::string stdout_data;
     std::string stderr_data;
 
     while (true) {
+        if (Clock::now() >= deadline) {
+            LOG_ERROR("FastCGI: deadline exceeded while reading response");
+            return std::nullopt;
+        }
+
         Header hdr{};
         auto n = read(fd, &hdr, sizeof(hdr));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+            continue; // Per-call timeout or signal: re-check the deadline
+        }
         if (n <= 0) break;
         if (n != sizeof(hdr)) {
-            LOG_ERROR("FastCGI: incomplete header");
-            return std::nullopt;
+            // Partial header: finish it within the deadline
+            if (!read_exact(fd, reinterpret_cast<char*>(&hdr) + n,
+                            sizeof(hdr) - static_cast<size_t>(n), deadline)) {
+                LOG_ERROR("FastCGI: incomplete header");
+                return std::nullopt;
+            }
         }
 
         uint16_t content_length = ntohs(hdr.content_length);
@@ -208,27 +313,17 @@ std::optional<std::string> FastCGIClient::read_response(int fd) {
         }
 
         std::string content(static_cast<size_t>(content_length), '\0');
-        size_t total_read = 0;
-        while (total_read < static_cast<size_t>(content_length)) {
-            n = read(fd, content.data() + total_read,
-                     static_cast<size_t>(content_length) - total_read);
-            if (n <= 0) {
-                LOG_ERROR("FastCGI: read content failed");
-                return std::nullopt;
-            }
-            total_read += static_cast<size_t>(n);
+        if (!read_exact(fd, content.data(), static_cast<size_t>(content_length), deadline)) {
+            LOG_ERROR("FastCGI: read content failed");
+            return std::nullopt;
         }
 
         // Skip padding (padding_length is uint8_t, max 255 -- no overflow possible)
         if (padding_length > 0) {
             char pad[256];
-            size_t pad_read = 0;
-            while (pad_read < static_cast<size_t>(padding_length)) {
-                size_t to_read = std::min(
-                    static_cast<size_t>(padding_length) - pad_read, sizeof(pad));
-                n = read(fd, pad, to_read);
-                if (n <= 0) break;
-                pad_read += static_cast<size_t>(n);
+            if (!read_exact(fd, pad, static_cast<size_t>(padding_length), deadline)) {
+                LOG_ERROR("FastCGI: read padding failed");
+                return std::nullopt;
             }
         }
 
@@ -252,7 +347,7 @@ std::optional<std::string> FastCGIClient::read_response(int fd) {
     return stdout_data.empty() ? std::nullopt : std::optional(stdout_data);
 }
 
-HttpResponse FastCGIClient::parse_fcgi_response(std::string_view raw) {
+std::optional<HttpResponse> FastCGIClient::parse_fcgi_response(std::string_view raw) {
     HttpResponse resp;
     resp.status_code = 200;
     resp.status_text = "OK";
@@ -288,10 +383,20 @@ HttpResponse FastCGIClient::parse_fcgi_response(std::string_view raw) {
         if (vstart != std::string_view::npos) value = value.substr(vstart);
 
         if (name == "Status") {
-            // Parse status code
+            // Parse the status code without throwing: a malformed CGI Status
+            // from the backend must become a controlled error, not a crash.
             auto sp = value.find(' ');
+            auto code_str = (sp == std::string_view::npos) ? value : value.substr(0, sp);
+            int code = 0;
+            auto* begin = code_str.data();
+            auto* end = code_str.data() + code_str.size();
+            auto [ptr, ec] = std::from_chars(begin, end, code);
+            if (ec != std::errc{} || ptr != end || code < 100 || code > 599) {
+                LOG_ERROR("FastCGI: invalid CGI Status header");
+                return std::nullopt;
+            }
+            resp.status_code = code;
             if (sp != std::string_view::npos) {
-                resp.status_code = std::stoi(std::string(value.substr(0, sp)));
                 resp.status_text = std::string(value.substr(sp + 1));
             }
         } else {

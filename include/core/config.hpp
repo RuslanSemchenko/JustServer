@@ -94,7 +94,7 @@ struct Config {
 
     // WAF
     bool waf_enabled = true;
-    size_t waf_body_inspection_limit = 131072; // 128 KB max body inspection
+    size_t waf_body_inspection_limit = 131072; // 128 KB; larger bodies are rejected (413)
 
     // GeoIP country filtering
     bool geoip_enabled = false;

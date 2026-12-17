@@ -328,8 +328,21 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
 
     // --- POST body deep inspection ---
     if (!req.body.empty()) {
-        // Limit inspection size to prevent worker stalls on large uploads
-        auto body_to_scan = req.body.substr(0, std::min(req.body.size(), body_inspection_limit));
+        // Fail closed: scanning the whole body would stall the worker on large
+        // uploads, but silently skipping the tail let attackers hide a payload
+        // past the inspection limit. A body larger than the limit is therefore
+        // rejected instead of being partially inspected.
+        if (req.body.size() > body_inspection_limit) {
+            v.blocked = true;
+            v.reason = "body exceeds inspection limit";
+            v.status_code = 413;
+            v.score = BLOCK_THRESHOLD;
+            v.tags.push_back("body-too-large");
+            LOG_WARN("WAF blocked request: " + v.reason);
+            return v;
+        }
+
+        auto body_to_scan = std::string_view(req.body);
 
         // Check for multi-byte bypasses in body
         if (Unicode::detect_multibyte_bypass(body_to_scan)) {

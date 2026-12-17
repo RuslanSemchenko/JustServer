@@ -18,10 +18,36 @@ namespace js {
 Worker::Worker(const Config& config, TLSContext* tls, WAF* waf,
                DDoSGuard* ddos, FileHandler* file_handler, FastCGIClient* fcgi,
                GeoIPFilter* geoip_filter, PluginManager* plugin_manager,
-               const RuntimeConfig* runtime)
+               const RuntimeConfig* runtime, AccessLog* access_log,
+               const std::atomic<bool>* draining)
     : config_(config), tls_(tls), waf_(waf), ddos_(ddos),
       file_handler_(file_handler), fcgi_(fcgi), geoip_filter_(geoip_filter),
-      plugin_manager_(plugin_manager), runtime_(runtime) {}
+      plugin_manager_(plugin_manager), runtime_(runtime), access_log_(access_log),
+      draining_(draining) {}
+
+void Worker::log_access(const HttpRequest* req, const std::string& client_ip,
+                        int status_code, size_t bytes_sent, double duration_ms) const {
+    if (!access_log_ || !access_log_->is_open()) return;
+
+    AccessLogRecord record;
+    record.client_ip = client_ip;
+    if (req) {
+        record.method = req->method_str;
+        record.uri = req->uri;
+        record.protocol = req->version;
+        record.referer = req->get_header("Referer");
+        record.user_agent = req->get_header("User-Agent");
+        record.request_id = req->get_header("X-Request-ID");
+        if (record.request_id.empty()) {
+            record.request_id = req->get_header("traceparent");
+        }
+    }
+    record.status_code = status_code;
+    record.bytes_sent = bytes_sent;
+    record.duration_ms = duration_ms;
+
+    access_log_->write(record);
+}
 
 void Worker::apply_security_headers(HttpResponse& resp) const {
     const auto& sh = config_.security_headers;
@@ -116,23 +142,34 @@ HttpResponse Worker::handle_http3_request(const HttpRequest& req,
 HttpResponse Worker::process_request(const HttpRequest& input_req,
                                      const std::string& client_ip,
                                      GrpcHandler& grpc) {
+    const auto start_time = std::chrono::steady_clock::now();
     HttpRequest req = input_req;
+
+    // Every return path below goes through finish() so that HTTP/2 and HTTP/3
+    // requests end up in the access log as well.
+    auto finish = [&](HttpResponse response) {
+        const auto elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start_time).count();
+        log_access(&req, client_ip, response.status_code, response.body.size(), elapsed);
+        return response;
+    };
+
     if (config_.geoip_enabled && geoip_filter_ &&
         geoip_filter_->is_blocked(client_ip)) {
         Metrics::instance().record_blocked_ip();
-        return HttpResponse::make_error(403, "Access denied");
+        return finish(HttpResponse::make_error(403, "Access denied"));
     }
 
     if (waf_enabled() && waf_) {
         auto verdict = waf_->inspect(req, config_.waf_body_inspection_limit);
         if (verdict.blocked) {
             Metrics::instance().record_waf_block();
-            return HttpResponse::make_error(verdict.status_code, verdict.reason);
+            return finish(HttpResponse::make_error(verdict.status_code, verdict.reason));
         }
     }
 
     if (ddos_ && !ddos_->allow_request(client_ip)) {
-        return HttpResponse::make_error(429, "Too Many Requests");
+        return finish(HttpResponse::make_error(429, "Too Many Requests"));
     }
 
     HttpResponse resp;
@@ -149,7 +186,7 @@ HttpResponse Worker::process_request(const HttpRequest& input_req,
                 LOG_ERROR("WASM response hook failed: " + response_hook.error);
             }
             apply_security_headers(resp);
-            return resp;
+            return finish(std::move(resp));
         }
     }
 
@@ -167,7 +204,7 @@ HttpResponse Worker::process_request(const HttpRequest& input_req,
         }
     }
     apply_security_headers(resp);
-    return resp;
+    return finish(std::move(resp));
 }
 
 void Worker::handle_connection(int client_fd, const std::string& client_ip) {
@@ -240,6 +277,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
         auto elapsed = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start_time).count();
         Metrics::instance().record_request(408, elapsed);
+        log_access(nullptr, client_ip, 408, resp.body.size(), elapsed);
         Metrics::instance().record_disconnection();
         Metrics::instance().record_worker_idle();
         return;
@@ -263,6 +301,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
         auto elapsed = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start_time).count();
         Metrics::instance().record_request(403, elapsed);
+        log_access(&req, client_ip, 403, resp.body.size(), elapsed);
         close(client_fd);
         if (ddos_) ddos_->release_connection(client_ip);
         Metrics::instance().record_disconnection();
@@ -286,6 +325,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
             auto elapsed = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - start_time).count();
             Metrics::instance().record_request(verdict.status_code, elapsed);
+            log_access(&req, client_ip, verdict.status_code, resp.body.size(), elapsed);
 
             if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
             close(client_fd);
@@ -312,6 +352,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
         auto elapsed = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start_time).count();
         Metrics::instance().record_request(429, elapsed);
+        log_access(&req, client_ip, 429, resp.body.size(), elapsed);
 
         close(client_fd);
         if (ddos_) ddos_->release_connection(client_ip);
@@ -344,6 +385,8 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
             auto elapsed = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - start_time).count();
             Metrics::instance().record_request(plugin_response.status_code, elapsed);
+            log_access(&req, client_ip, plugin_response.status_code,
+                       plugin_response.body.size(), elapsed);
             close(client_fd);
             if (ddos_) ddos_->release_connection(client_ip);
             Metrics::instance().record_disconnection();
@@ -361,12 +404,17 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
     // Try zero-copy sendfile for plain (non-TLS) static file requests
     bool run_response_plugins = plugin_manager_ &&
         plugin_manager_->has_plugins_for(PluginHook::ON_RESPONSE);
-    if (!ssl && !run_response_plugins && !is_php_request(req.path) && req.path != "/metrics") {
-        if (try_sendfile(client_fd, req)) {
+    const bool health_path = config_.health_endpoints_enabled &&
+        (req.path == "/healthz" || req.path == "/readyz");
+    if (!ssl && !run_response_plugins && !is_php_request(req.path) &&
+        req.path != "/metrics" && !health_path) {
+        size_t sendfile_bytes = 0;
+        if (try_sendfile(client_fd, req, &sendfile_bytes)) {
             auto elapsed = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - start_time).count();
             LOG_INFO(client_ip + " " + req.method_str + " " + req.uri + " -> 200 (sendfile)");
             Metrics::instance().record_request(200, elapsed);
+            log_access(&req, client_ip, 200, sendfile_bytes, elapsed);
             close(client_fd);
             if (ddos_) ddos_->release_connection(client_ip);
             Metrics::instance().record_disconnection();
@@ -389,6 +437,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
     auto elapsed = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - start_time).count();
     Metrics::instance().record_request(resp.status_code, elapsed);
+    log_access(&req, client_ip, resp.status_code, resp.body.size(), elapsed);
 
     // Log the request
     LOG_INFO(client_ip + " " + req.method_str + " " + req.uri +
@@ -411,7 +460,7 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
     Metrics::instance().record_worker_idle();
 }
 
-bool Worker::try_sendfile(int client_fd, const HttpRequest& req) {
+bool Worker::try_sendfile(int client_fd, const HttpRequest& req, size_t* bytes_sent) {
     auto info = file_handler_->resolve_for_sendfile(req);
     if (!info) return false;
 
@@ -463,6 +512,7 @@ bool Worker::try_sendfile(int client_fd, const HttpRequest& req) {
     }
 
     Metrics::instance().record_bytes_sent(info->file_size);
+    if (bytes_sent) *bytes_sent = info->file_size - remaining;
     close(info->fd);
     return true;
 }
@@ -561,6 +611,28 @@ void Worker::send_response_plain(int fd, const HttpResponse& resp) {
 }
 
 HttpResponse Worker::route_request(const HttpRequest& req, const std::string& client_ip) {
+    // Built-in liveness/readiness probes. Checked before every other route so
+    // that they keep answering regardless of the document root or FastCGI.
+    if (config_.health_endpoints_enabled) {
+        if (req.path == "/healthz") {
+            HttpResponse resp;
+            resp.headers["Content-Type"] = "text/plain; charset=utf-8";
+            resp.headers["Cache-Control"] = "no-store";
+            resp.body = "ok\n";
+            return resp;
+        }
+        if (req.path == "/readyz") {
+            const bool ready = is_ready();
+            HttpResponse resp;
+            resp.status_code = ready ? 200 : 503;
+            resp.status_text = ready ? "OK" : "Service Unavailable";
+            resp.headers["Content-Type"] = "text/plain; charset=utf-8";
+            resp.headers["Cache-Control"] = "no-store";
+            resp.body = ready ? "ready\n" : "draining\n";
+            return resp;
+        }
+    }
+
     // Prometheus metrics endpoint -- restricted to localhost if configured
     if (req.path == "/metrics") {
         if (config_.metrics_localhost_only &&

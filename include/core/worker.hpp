@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/access_log.hpp"
 #include "core/config.hpp"
 #include "net/tls_context.hpp"
 #include "http/http_parser.hpp"
@@ -14,6 +15,7 @@
 #include "security/anti_bot.hpp"
 #include "plugins/wasm_plugin.hpp"
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <openssl/ssl.h>
@@ -25,10 +27,13 @@ public:
     // runtime may be null; in that case the (immutable) values from config are
     // used. When it is set, the reloadable limits are read from it so that a
     // SIGHUP reload never races with request handling.
+    // access_log may be null (logging disabled). draining points at the
+    // server-owned graceful-shutdown flag and drives /readyz.
     Worker(const Config& config, TLSContext* tls, WAF* waf,
            DDoSGuard* ddos, FileHandler* file_handler, FastCGIClient* fcgi,
            GeoIPFilter* geoip_filter = nullptr, PluginManager* plugin_manager = nullptr,
-           const RuntimeConfig* runtime = nullptr);
+           const RuntimeConfig* runtime = nullptr, AccessLog* access_log = nullptr,
+           const std::atomic<bool>* draining = nullptr);
 
     // Handle an accepted connection
     void handle_connection(int client_fd, const std::string& client_ip);
@@ -43,8 +48,9 @@ private:
     void send_response(SSL* ssl, int fd, const HttpResponse& resp);
     void send_response_plain(int fd, const HttpResponse& resp);
 
-    // Zero-copy sendfile for plain connections
-    bool try_sendfile(int client_fd, const HttpRequest& req);
+    // Zero-copy static file response. Reports the number of body bytes handed
+    // to sendfile(2) through `bytes_sent` so the access log can record them.
+    bool try_sendfile(int client_fd, const HttpRequest& req, size_t* bytes_sent = nullptr);
 
     // Route request to appropriate handler
     HttpResponse route_request(const HttpRequest& req, const std::string& client_ip = "");
@@ -63,6 +69,16 @@ private:
 
     // Check if request is for a PHP file
     bool is_php_request(std::string_view path) const;
+
+    // Emit one access log entry. req may be null when the request could not
+    // be parsed at all.
+    void log_access(const HttpRequest* req, const std::string& client_ip,
+                    int status_code, size_t bytes_sent, double duration_ms) const;
+
+    // False while the server is draining for a graceful shutdown.
+    bool is_ready() const {
+        return !(draining_ && draining_->load(std::memory_order_relaxed));
+    }
 
     // Reloadable limits (read through the atomic RuntimeConfig when available)
     bool waf_enabled() const {
@@ -84,6 +100,8 @@ private:
     GeoIPFilter* geoip_filter_;
     PluginManager* plugin_manager_;
     const RuntimeConfig* runtime_;
+    AccessLog* access_log_;
+    const std::atomic<bool>* draining_;
 };
 
 } // namespace js

@@ -5,7 +5,9 @@
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
+#include <string>
 #include <thread>
 
 // Only async-signal-safe work happens in the handler: it sets a flag that the
@@ -22,10 +24,49 @@ static void signal_handler(int sig) {
     }
 }
 
+// Static sanity checks for -t. Returns an empty string when the configuration
+// is usable, otherwise a human readable reason.
+static std::string validate_config(const js::Config& config) {
+    if (config.port == 0) {
+        return "port must be between 1 and 65535";
+    }
+    if (config.worker_threads < 1 || config.worker_threads > 4096) {
+        return "worker_threads must be between 1 and 4096";
+    }
+    if (config.backlog < 1) {
+        return "backlog must be at least 1";
+    }
+    if (config.tls_enabled) {
+        std::error_code ec;
+        if (!config.acme_enabled && !std::filesystem::exists(config.tls_cert_path, ec)) {
+            return "TLS certificate not found: " + config.tls_cert_path;
+        }
+        if (!config.acme_enabled && !std::filesystem::exists(config.tls_key_path, ec)) {
+            return "TLS key not found: " + config.tls_key_path;
+        }
+    }
+    if (config.access_log_enabled && config.access_log_format != "combined" &&
+        config.access_log_format != "json") {
+        return "access_log_format must be 'combined' or 'json'";
+    }
+    if (config.access_log_enabled && !config.access_log_path.empty()) {
+        const auto parent = std::filesystem::path(config.access_log_path).parent_path();
+        std::error_code ec;
+        if (!parent.empty() && !std::filesystem::is_directory(parent, ec)) {
+            return "access_log_path directory does not exist: " + parent.string();
+        }
+    }
+    if (config.shutdown_grace_period_ms < 0) {
+        return "shutdown_grace_period_ms must not be negative";
+    }
+    return {};
+}
+
 static void print_usage(const char* prog) {
     std::cerr << "Usage: " << prog << " [options]\n"
               << "Options:\n"
               << "  -c <path>    Config file path (default: /etc/justserver/justserver.conf)\n"
+              << "  -t, --test-config  Validate the configuration and exit\n"
               << "  -p <port>    Listen port (default: 8443)\n"
               << "  -d <path>    Document root (default: /var/www/html)\n"
               << "  -w <count>   Worker threads (default: CPU count)\n"
@@ -37,12 +78,15 @@ static void print_usage(const char* prog) {
               << "  SIGHUP       Hot reload configuration\n"
               << "  SIGINT/TERM  Graceful shutdown\n"
               << "\nEndpoints:\n"
-              << "  /metrics     Prometheus metrics\n";
+              << "  /metrics     Prometheus metrics\n"
+              << "  /healthz     Liveness probe\n"
+              << "  /readyz      Readiness probe\n";
 }
 
 int main(int argc, char* argv[]) {
     js::Config config = js::Config::defaults();
     std::string config_file;
+    bool test_config_only = false;
 
     // Default worker count to hardware concurrency
     auto hw_threads = std::thread::hardware_concurrency();
@@ -68,6 +112,8 @@ int main(int argc, char* argv[]) {
             config.waf_enabled = false;
         } else if (arg == "--no-fcgi") {
             config.fastcgi_enabled = false;
+        } else if (arg == "-t" || arg == "--test-config") {
+            test_config_only = true;
         } else if (arg == "-h" || arg == "--help") {
             print_usage(argv[0]);
             return 0;
@@ -81,6 +127,27 @@ int main(int argc, char* argv[]) {
     // Load config file if specified
     if (!config_file.empty()) {
         config = js::Config::load_from_file(config_file);
+    }
+
+    // -t: validate only. Nothing is bound and no listener is opened.
+    if (test_config_only) {
+        const std::string shown_path = config_file.empty() ? "<defaults>" : config_file;
+        if (!config_file.empty()) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(config_file, ec)) {
+                std::cerr << "configuration file " << shown_path
+                          << " test failed: file not found\n";
+                return 1;
+            }
+        }
+        const auto error = validate_config(config);
+        if (!error.empty()) {
+            std::cerr << "configuration file " << shown_path << " test failed: "
+                      << error << "\n";
+            return 1;
+        }
+        std::cout << "configuration file " << shown_path << " test is successful\n";
+        return 0;
     }
 
     // Setup signal handlers

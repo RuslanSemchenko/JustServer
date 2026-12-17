@@ -69,6 +69,7 @@ Server::Server(Config config, std::string config_path)
 }
 
 Server::~Server() {
+    running_ = false;
     stop();
     if (acme_challenge_thread_.joinable()) acme_challenge_thread_.join();
     if (acme_renewal_thread_.joinable()) acme_renewal_thread_.join();
@@ -188,7 +189,8 @@ bool Server::start() {
             std::move(http3_config),
             [this](const HttpRequest& req, const std::string& client_ip) {
                 Worker worker(config_, &tls_, &waf_, &ddos_, &file_handler_, fcgi_.get(),
-                              &geoip_filter_, &plugin_manager_, &runtime_);
+                              &geoip_filter_, &plugin_manager_, &runtime_, &access_log_,
+                              &draining_);
                 return worker.handle_http3_request(req, client_ip);
             });
         if (!http3_dispatcher_->init()) {
@@ -212,6 +214,15 @@ bool Server::start() {
         return false;
     }
 
+    // Access log: opened after the privilege drop so that the file is created
+    // with the final uid, but before the first connection is accepted.
+    if (config_.access_log_enabled) {
+        if (!access_log_.open(config_)) {
+            LOG_ERROR("Failed to open access log");
+            return false;
+        }
+    }
+
     // Start worker threads
     running_ = true;
     for (int i = 0; i < config_.worker_threads; ++i) {
@@ -230,22 +241,52 @@ bool Server::start() {
     for (auto& w : workers_) {
         if (w.joinable()) w.join();
     }
+    // Anything still queued after the grace period never got a worker
+    drop_pending_connections();
     acme_renewal_cv_.notify_all();
     if (acme_renewal_thread_.joinable()) acme_renewal_thread_.join();
     acme_listener_running_ = false;
     if (acme_listener_fd_ >= 0) shutdown(acme_listener_fd_, SHUT_RDWR);
     if (acme_challenge_thread_.joinable()) acme_challenge_thread_.join();
+    access_log_.close();
 
     LOG_INFO("Server stopped.");
     return true;
 }
 
 void Server::stop() {
-    running_ = false;
+    // The first signal starts the graceful drain, which the reactor thread
+    // carries out; a second one means the operator is in a hurry, so the
+    // remaining connections are dropped immediately.
+    if (draining_.exchange(true)) {
+        running_ = false;
+    }
     acme_listener_running_ = false;
     if (acme_listener_fd_ >= 0) shutdown(acme_listener_fd_, SHUT_RDWR);
     acme_renewal_cv_.notify_all();
     queue_cv_.notify_all();
+}
+
+void Server::close_listener() {
+    if (listen_fd_ < 0) return;
+    if (epoll_fd_ >= 0) {
+        epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, listen_fd_, nullptr);
+    }
+    shutdown(listen_fd_, SHUT_RDWR);
+    close(listen_fd_);
+    listen_fd_ = -1;
+}
+
+void Server::drop_pending_connections() {
+    std::queue<PendingConnection> leftover;
+    {
+        std::lock_guard lock(queue_mutex_);
+        leftover.swap(pending_);
+    }
+    while (!leftover.empty()) {
+        close(leftover.front().fd);
+        leftover.pop();
+    }
 }
 
 void Server::reload_config() {
@@ -723,7 +764,38 @@ void Server::event_loop() {
     constexpr int MAX_EVENTS = 256;
     struct epoll_event events[MAX_EVENTS];
 
+    bool drain_started = false;
+    std::chrono::steady_clock::time_point drain_deadline{};
+
     while (running_) {
+        // Graceful shutdown: stop accepting first, then let the requests that
+        // are already in flight finish within the configured grace period.
+        if (draining_.load(std::memory_order_relaxed) && !drain_started) {
+            drain_started = true;
+            drain_deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(config_.shutdown_grace_period_ms);
+            close_listener();
+            LOG_INFO("Graceful shutdown: listener closed, draining for up to " +
+                     std::to_string(config_.shutdown_grace_period_ms) + " ms");
+        }
+        if (drain_started) {
+            bool queue_empty;
+            {
+                std::lock_guard lock(queue_mutex_);
+                queue_empty = pending_.empty();
+            }
+            const bool idle = queue_empty &&
+                active_requests_.load(std::memory_order_relaxed) == 0;
+            if (idle || std::chrono::steady_clock::now() >= drain_deadline) {
+                if (!idle) {
+                    LOG_WARN("Grace period expired, dropping remaining connections");
+                }
+                running_ = false;
+                queue_cv_.notify_all();
+                break;
+            }
+        }
+
         // Check for hot reload request (SIGHUP)
         if (reload_requested_.exchange(false)) {
             LOG_INFO("SIGHUP received: reloading configuration...");
@@ -740,6 +812,9 @@ void Server::event_loop() {
                 runtime_.store(new_config);
 
                 Logger::instance().set_level(new_config.log_level);
+                // Reopen the access log so an external logrotate can move the
+                // file out from under us and signal SIGHUP afterwards.
+                access_log_.reopen();
                 LOG_INFO("Configuration reloaded successfully");
             } else {
                 LOG_WARN("No config file path set, cannot reload");
@@ -747,7 +822,7 @@ void Server::event_loop() {
         }
 
         int nfds = epoll_wait(epoll_fd_, events, MAX_EVENTS,
-                              http3_dispatcher_ ? 50 : 1000);
+                              (http3_dispatcher_ || drain_started) ? 50 : 1000);
 
         if (nfds < 0) {
             if (errno == EINTR) continue;
@@ -800,12 +875,17 @@ void Server::event_loop() {
             http3_dispatcher_->flush_output();
             http3_dispatcher_->tick();
         }
+        // Periodic access log flush: the workers only flush when their buffer
+        // fills up, so the reactor makes sure a quiet server still writes out
+        // the last entries.
+        access_log_.flush();
     }
 }
 
 void Server::worker_thread_func() {
     Worker worker(config_, &tls_, &waf_, &ddos_, &file_handler_, fcgi_.get(),
-                  &geoip_filter_, &plugin_manager_, &runtime_);
+                  &geoip_filter_, &plugin_manager_, &runtime_, &access_log_,
+                  &draining_);
 
     while (running_) {
         PendingConnection conn;
@@ -822,7 +902,9 @@ void Server::worker_thread_func() {
             pending_.pop();
         }
 
+        active_requests_.fetch_add(1, std::memory_order_relaxed);
         worker.handle_connection(conn.fd, conn.client_ip);
+        active_requests_.fetch_sub(1, std::memory_order_relaxed);
     }
 }
 

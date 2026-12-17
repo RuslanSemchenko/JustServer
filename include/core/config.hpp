@@ -113,6 +113,20 @@ struct Config {
     // Logging
     std::string log_level = "info";
 
+    // Access log
+    bool access_log_enabled = false;
+    std::string access_log_path;                  // Empty = stdout
+    std::string access_log_format = "combined";   // "combined" or "json"
+    int access_log_max_size_mb = 100;             // 0 = never rotate
+    int access_log_keep = 5;                      // Rotated generations to keep
+
+    // Graceful shutdown: time granted to in-flight requests after the
+    // listener is closed before the remaining connections are dropped.
+    int shutdown_grace_period_ms = 10000;
+
+    // Built-in liveness (/healthz) and readiness (/readyz) endpoints
+    bool health_endpoints_enabled = true;
+
     static Config load_from_file(const std::string& path);
     static Config defaults();
 };

@@ -228,6 +228,7 @@ set(JS_CORE_SOURCES
     src/http/file_handler.cpp
     src/net/fastcgi_client.cpp
     src/core/config.cpp
+    src/core/router.cpp
     src/core/logger.cpp
     src/core/access_log.cpp
     src/core/metrics.cpp
@@ -346,6 +347,8 @@ if(BUILD_TESTS)
         tests/test_stream.cpp
         tests/test_reload.cpp
         tests/test_access_log.cpp
+        tests/test_metrics.cpp
+        tests/test_e2e.cpp
     )
 
     # Tests use assert() which is no-op in Release, causing unused variable warnings

@@ -33,10 +33,13 @@ void Metrics::record_request(int status_code, double latency_ms) {
     else if (status_code >= 400 && status_code < 500) status_4xx_.fetch_add(1, std::memory_order_relaxed);
     else if (status_code >= 500) status_5xx_.fetch_add(1, std::memory_order_relaxed);
 
-    // Latency histogram
+    // Latency histogram: only the first matching bucket is incremented here,
+    // serve_metrics() turns the counts into the cumulative form Prometheus
+    // expects. Incrementing every matching bucket as well would double count.
     for (size_t i = 0; i < LATENCY_BUCKETS; ++i) {
         if (latency_ms <= bucket_bounds_[i]) {
             latency_buckets_[i].fetch_add(1, std::memory_order_relaxed);
+            break;
         }
     }
     latency_count_.fetch_add(1, std::memory_order_relaxed);

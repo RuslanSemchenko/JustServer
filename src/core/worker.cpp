@@ -19,11 +19,46 @@ Worker::Worker(const Config& config, TLSContext* tls, WAF* waf,
                DDoSGuard* ddos, FileHandler* file_handler, FastCGIClient* fcgi,
                GeoIPFilter* geoip_filter, PluginManager* plugin_manager,
                const RuntimeConfig* runtime, AccessLog* access_log,
-               const std::atomic<bool>* draining)
+               const std::atomic<bool>* draining, const Router* router)
     : config_(config), tls_(tls), waf_(waf), ddos_(ddos),
       file_handler_(file_handler), fcgi_(fcgi), geoip_filter_(geoip_filter),
       plugin_manager_(plugin_manager), runtime_(runtime), access_log_(access_log),
-      draining_(draining) {}
+      draining_(draining), router_(router) {}
+
+const Router& Worker::router() const {
+    if (router_) return *router_;
+
+    // The server creates one Worker per thread (and one per HTTP/3 request),
+    // so the fallback router -- which owns the compiled location patterns --
+    // is built once for the whole process from the startup configuration.
+    // A reloaded virtual host set requires an explicitly injected router.
+    static const Router fallback(config_);
+    return fallback;
+}
+
+HttpResponse Worker::apply_error_page(HttpResponse resp, const LocationConfig* location,
+                                      const FileRequestContext& ctx) const {
+    if (resp.status_code < 400 || !file_handler_) return resp;
+
+    const auto* page = Router::find_error_page(location, resp.status_code);
+    if (!page) return resp;
+
+    // The error page is a plain path inside the same document root; the
+    // path_override of the original request must not leak into it.
+    FileRequestContext page_ctx = ctx;
+    page_ctx.path_override.clear();
+
+    auto custom = file_handler_->serve_uri_path(page->path, page_ctx);
+    if (!custom) return resp;
+
+    custom->status_code = resp.status_code;
+    custom->status_text = resp.status_text;
+    for (const auto& [name, value] : resp.headers) {
+        if (name == "Content-Type" || name == "Content-Length") continue;
+        custom->headers.emplace(name, value);
+    }
+    return std::move(*custom);
+}
 
 void Worker::log_access(const HttpRequest* req, const std::string& client_ip,
                         int status_code, size_t bytes_sent, double duration_ms) const {
@@ -461,6 +496,12 @@ void Worker::handle_connection(int client_fd, const std::string& client_ip) {
 }
 
 bool Worker::try_sendfile(int client_fd, const HttpRequest& req, size_t* bytes_sent) {
+    // With virtual hosts configured the request must pass through the router
+    // (access control, redirects, rate limiting) before a single byte leaves
+    // the process, so the zero-copy fast path stays reserved for the plain
+    // single-document-root setup.
+    if (router().enabled()) return false;
+
     auto info = file_handler_->resolve_for_sendfile(req);
     if (!info) return false;
 
@@ -642,22 +683,39 @@ HttpResponse Worker::route_request(const HttpRequest& req, const std::string& cl
         return Metrics::instance().serve_metrics();
     }
 
+    // Virtual host and location routing. When no host block is configured the
+    // context stays empty and every handler keeps its previous behaviour.
+    FileRequestContext file_ctx;
+    const LocationConfig* location = nullptr;
+    if (router().enabled()) {
+        auto routed = router().route(req, client_ip);
+        location = routed.location;
+        file_ctx.document_root = routed.document_root;
+        file_ctx.index_file = routed.index_file;
+        file_ctx.path_override = routed.path_override;
+        if (routed.handled) {
+            return apply_error_page(std::move(routed.response), location, file_ctx);
+        }
+    }
+
     // PHP files go through FastCGI
     if (is_php_request(req.path) && config_.fastcgi_enabled && fcgi_) {
-        auto script_path = config_.document_root / req.path.substr(1);
+        const auto& script_root =
+            file_ctx.document_root.empty() ? config_.document_root : file_ctx.document_root;
+        auto script_path = script_root / req.path.substr(1);
 
         auto result = fcgi_->send_request(
             req,
             script_path.string(),
-            config_.document_root.string()
+            script_root.string()
         );
 
-        if (result) return *result;
+        if (result) return apply_error_page(std::move(*result), location, file_ctx);
         return HttpResponse::make_error(502, "FastCGI backend unavailable");
     }
 
     // Static files
-    return file_handler_->serve(req);
+    return apply_error_page(file_handler_->serve(req, file_ctx), location, file_ctx);
 }
 
 void Worker::handle_websocket(SSL* ssl, int client_fd, const std::string& client_ip,

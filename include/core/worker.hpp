@@ -12,6 +12,7 @@
 #include "http/file_handler.hpp"
 #include "net/fastcgi_client.hpp"
 #include "core/metrics.hpp"
+#include "core/router.hpp"
 #include "security/anti_bot.hpp"
 #include "plugins/wasm_plugin.hpp"
 
@@ -29,11 +30,13 @@ public:
     // SIGHUP reload never races with request handling.
     // access_log may be null (logging disabled). draining points at the
     // server-owned graceful-shutdown flag and drives /readyz.
+    // router may be null; a process-wide router built from `config` is used in
+    // that case so that virtual hosts work without extra server wiring.
     Worker(const Config& config, TLSContext* tls, WAF* waf,
            DDoSGuard* ddos, FileHandler* file_handler, FastCGIClient* fcgi,
            GeoIPFilter* geoip_filter = nullptr, PluginManager* plugin_manager = nullptr,
            const RuntimeConfig* runtime = nullptr, AccessLog* access_log = nullptr,
-           const std::atomic<bool>* draining = nullptr);
+           const std::atomic<bool>* draining = nullptr, const Router* router = nullptr);
 
     // Handle an accepted connection
     void handle_connection(int client_fd, const std::string& client_ip);
@@ -70,6 +73,14 @@ private:
     // Check if request is for a PHP file
     bool is_php_request(std::string_view path) const;
 
+    // Virtual host / location routing shared by every worker thread.
+    const Router& router() const;
+
+    // Replace an error response body with the location's custom error page
+    // when one is configured and readable. The status code is preserved.
+    HttpResponse apply_error_page(HttpResponse resp, const LocationConfig* location,
+                                  const FileRequestContext& ctx) const;
+
     // Emit one access log entry. req may be null when the request could not
     // be parsed at all.
     void log_access(const HttpRequest* req, const std::string& client_ip,
@@ -102,6 +113,7 @@ private:
     const RuntimeConfig* runtime_;
     AccessLog* access_log_;
     const std::atomic<bool>* draining_;
+    const Router* router_;
 };
 
 } // namespace js

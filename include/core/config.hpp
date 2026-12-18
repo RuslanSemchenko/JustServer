@@ -1,12 +1,82 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <string>
 #include <filesystem>
+#include <utility>
 #include <vector>
 
 namespace js {
+
+// How a location block is matched against the request path.
+enum class LocationMatch {
+    EXACT,   // "location = /path"
+    PREFIX,  // "location /path" (default)
+    REGEX,   // "location ~ <re2>"
+};
+
+// A single allow/deny entry of a location block. Addresses are stored in
+// network byte order; IPv4 uses the first 4 bytes.
+struct IpRule {
+    bool allow = false;
+    bool match_all = false;             // "allow all" / "deny all"
+    bool ipv6 = false;
+    uint8_t prefix_bits = 0;
+    std::array<uint8_t, 16> address{};
+};
+
+// One basic-auth credential. Only the password hash is ever stored; the
+// supported formats are "{SHA256}<base64>" and "{SHA256-HEX}<hex>".
+struct BasicAuthUser {
+    std::string username;
+    std::string hash;
+};
+
+struct ErrorPage {
+    int status_code = 0;
+    std::string path;                   // URI path inside the document root
+};
+
+// A location block. Every field keeps a neutral default so that an empty
+// block behaves exactly like the surrounding virtual host.
+struct LocationConfig {
+    LocationMatch match_type = LocationMatch::PREFIX;
+    std::string pattern;
+
+    std::filesystem::path root;         // Empty = inherit from the host
+    std::string index_file;             // Empty = inherit from the host
+
+    int redirect_code = 0;              // 0 = no redirect
+    std::string redirect_url;
+
+    bool deny_all = false;              // "deny" with no argument -> 403
+
+    std::string basic_auth_realm;
+    std::vector<BasicAuthUser> basic_auth_users;
+
+    std::vector<IpRule> ip_rules;       // Evaluated in declaration order
+
+    double rate_limit_rps = 0.0;        // 0 = no per-location rate limit
+    double rate_limit_burst = 0.0;
+
+    std::vector<std::string> try_files; // "$uri" placeholders, last may be "=404"
+    std::vector<ErrorPage> error_pages;
+};
+
+// A virtual host. `name` and `server_names` are matched case-insensitively
+// against the request authority; a leading "*." makes the entry a wildcard.
+struct VirtualHost {
+    std::string name;
+    std::vector<std::string> server_names;
+    bool is_default = false;
+
+    std::filesystem::path document_root = "/var/www/html";
+    std::string index_file = "index.html";
+
+    std::vector<LocationConfig> locations;
+};
 
 struct SecurityHeadersConfig {
     bool enabled = true;
@@ -87,6 +157,11 @@ struct Config {
     std::filesystem::path document_root = "/var/www/html";
     std::string index_file = "index.html";
     bool chroot_enabled = false;
+
+    // Virtual hosts. Empty = no vhost routing: the flat document_root and
+    // index_file above are used exactly as before. When at least one "host"
+    // block is present the flat values become the implicit default host.
+    std::vector<VirtualHost> virtual_hosts;
 
     // FastCGI
     std::string fastcgi_socket = "/run/php/php-fpm.sock";

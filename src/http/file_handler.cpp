@@ -47,15 +47,54 @@ FileHandler::FileHandler(const Config& config)
     };
 }
 
+const std::filesystem::path& FileHandler::effective_root(const FileRequestContext& ctx) const {
+    return ctx.document_root.empty() ? doc_root_ : ctx.document_root;
+}
+
+const std::string& FileHandler::effective_index(const FileRequestContext& ctx) const {
+    return ctx.index_file.empty() ? index_file_ : ctx.index_file;
+}
+
 HttpResponse FileHandler::serve(const HttpRequest& req) const {
+    return serve(req, FileRequestContext{});
+}
+
+std::optional<HttpResponse> FileHandler::serve_uri_path(std::string_view uri_path,
+                                                        const FileRequestContext& ctx) const {
+    const auto& root = effective_root(ctx);
+
+    auto resolved = resolve_path(uri_path, root);
+    if (!resolved) return std::nullopt;
+
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(*resolved, ec)) return std::nullopt;
+
+    auto content = read_file(*resolved);
+    if (!content) return std::nullopt;
+
+    HttpResponse resp;
+    resp.headers["Content-Type"] = std::string(mime_type(resolved->extension().string()));
+    resp.headers["Content-Length"] = std::to_string(content->size());
+    resp.headers["X-Content-Type-Options"] = "nosniff";
+    resp.headers["Cache-Control"] = "no-store";
+    resp.headers["Connection"] = "close";
+    resp.body = std::move(*content);
+    return resp;
+}
+
+HttpResponse FileHandler::serve(const HttpRequest& req, const FileRequestContext& ctx) const {
     // Only GET and HEAD
     if (req.method != HttpMethod::GET && req.method != HttpMethod::HEAD) {
         return HttpResponse::make_error(405, "Method not allowed for static files");
     }
 
-    auto resolved = resolve_path(req.path);
+    const auto& root = effective_root(ctx);
+    const std::string_view uri_path = ctx.path_override.empty() ? std::string_view(req.path)
+                                                                : std::string_view(ctx.path_override);
+
+    auto resolved = resolve_path(uri_path, root);
     if (!resolved) {
-        LOG_WARN("Path traversal attempt blocked: " + req.path);
+        LOG_WARN("Path traversal attempt blocked: " + std::string(uri_path));
         return HttpResponse::make_error(403, "Access denied");
     }
 
@@ -64,9 +103,9 @@ HttpResponse FileHandler::serve(const HttpRequest& req) const {
     // Check if path is a directory, serve index file
     std::error_code ec;
     if (std::filesystem::is_directory(file_path, ec)) {
-        auto index_path = resolve_within_root(file_path / index_file_);
+        auto index_path = resolve_within_root(file_path / effective_index(ctx), root);
         if (!index_path) {
-            LOG_WARN("Index file outside document root blocked: " + req.path);
+            LOG_WARN("Index file outside document root blocked: " + std::string(uri_path));
             return HttpResponse::make_error(403, "Access denied");
         }
         file_path = *index_path;
@@ -105,7 +144,8 @@ HttpResponse FileHandler::serve(const HttpRequest& req) const {
     return resp;
 }
 
-std::optional<std::filesystem::path> FileHandler::resolve_path(std::string_view uri_path) const {
+std::optional<std::filesystem::path> FileHandler::resolve_path(
+    std::string_view uri_path, const std::filesystem::path& root) const {
     // Decode URI - basic percent decoding
     std::string decoded;
     decoded.reserve(uri_path.size());
@@ -134,8 +174,13 @@ std::optional<std::filesystem::path> FileHandler::resolve_path(std::string_view 
         return std::nullopt;
     }
 
+    // A request path always starts at the root of the document root
+    if (decoded.empty() || decoded.front() != '/') {
+        return std::nullopt;
+    }
+
     // Construct full path
-    auto full_path = doc_root_ / decoded.substr(1); // Remove leading '/'
+    auto full_path = root / decoded.substr(1); // Remove leading '/'
 
     // Use canonical to resolve symlinks and normalize
     std::error_code ec;
@@ -149,9 +194,9 @@ std::optional<std::filesystem::path> FileHandler::resolve_path(std::string_view 
     }
 
     // Verify the resolved path is within document root
-    auto canonical_root = std::filesystem::canonical(doc_root_, ec);
+    auto canonical_root = std::filesystem::canonical(root, ec);
     if (ec) {
-        canonical_root = std::filesystem::weakly_canonical(doc_root_, ec);
+        canonical_root = std::filesystem::weakly_canonical(root, ec);
         if (ec) return std::nullopt;
     }
 
@@ -166,7 +211,8 @@ std::optional<std::filesystem::path> FileHandler::resolve_path(std::string_view 
     return canonical;
 }
 
-std::optional<std::filesystem::path> FileHandler::resolve_within_root(const std::filesystem::path& path) const {
+std::optional<std::filesystem::path> FileHandler::resolve_within_root(
+    const std::filesystem::path& path, const std::filesystem::path& root) const {
     // Re-canonicalize: the index file may itself be a symlink pointing outside
     // the document root, so the containment check must be repeated here.
     std::error_code ec;
@@ -178,9 +224,9 @@ std::optional<std::filesystem::path> FileHandler::resolve_within_root(const std:
         }
     }
 
-    auto canonical_root = std::filesystem::canonical(doc_root_, ec);
+    auto canonical_root = std::filesystem::canonical(root, ec);
     if (ec) {
-        canonical_root = std::filesystem::weakly_canonical(doc_root_, ec);
+        canonical_root = std::filesystem::weakly_canonical(root, ec);
         if (ec) return std::nullopt;
     }
 
@@ -219,18 +265,27 @@ std::optional<std::string> FileHandler::read_file(const std::filesystem::path& p
 }
 
 std::optional<FileHandler::SendfileInfo> FileHandler::resolve_for_sendfile(const HttpRequest& req) const {
+    return resolve_for_sendfile(req, FileRequestContext{});
+}
+
+std::optional<FileHandler::SendfileInfo> FileHandler::resolve_for_sendfile(
+    const HttpRequest& req, const FileRequestContext& ctx) const {
     if (req.method != HttpMethod::GET) return std::nullopt;
 
-    auto resolved = resolve_path(req.path);
+    const auto& root = effective_root(ctx);
+    const std::string_view uri_path = ctx.path_override.empty() ? std::string_view(req.path)
+                                                                : std::string_view(ctx.path_override);
+
+    auto resolved = resolve_path(uri_path, root);
     if (!resolved) return std::nullopt;
 
     auto file_path = *resolved;
 
     std::error_code ec;
     if (std::filesystem::is_directory(file_path, ec)) {
-        auto index_path = resolve_within_root(file_path / index_file_);
+        auto index_path = resolve_within_root(file_path / effective_index(ctx), root);
         if (!index_path) {
-            LOG_WARN("Index file outside document root blocked: " + req.path);
+            LOG_WARN("Index file outside document root blocked: " + std::string(uri_path));
             return std::nullopt;
         }
         file_path = *index_path;

@@ -6,6 +6,8 @@ All notable changes to JustServer are recorded here. This project follows [Keep 
 
 ### Added
 
+- Virtual hosts and location blocks: `host` / `location` configuration blocks with exact, prefix and regex matching, `root`, `redirect`, `deny`, IP and CIDR rules, `error_page`, `basic_auth`, per-location rate limiting and `try_files`, plus `include <glob>`; the flat key/value configuration keeps working unchanged.
+- End-to-end tests over real loopback sockets for plaintext HTTP/1.1, TLS 1.3, HTTP/2 over ALPN, graceful shutdown and the health endpoints.
 - Access log with `combined` and `json` formats, size-based rotation, `SIGHUP` reopen and full escaping of untrusted fields.
 - Graceful shutdown: the listener closes first and in-flight requests drain for up to `shutdown_grace_period_ms`; a second signal exits immediately.
 - Built-in `/healthz` and `/readyz` endpoints and a `-t` / `--test-config` configuration check.
@@ -23,6 +25,10 @@ All notable changes to JustServer are recorded here. This project follows [Keep 
 - Make global connection-limit admission atomic, create listeners before applying the sandbox, clear supplementary groups during privilege changes, and load the complete TLS certificate chain.
 - Require HTTPS for ACME and bound WASM frame allocations.
 - Sanitize log messages to prevent log forging and terminal control-sequence injection.
+
+### Fixed
+
+- Latency histogram buckets were incremented for every matching bound and then accumulated again while rendering, so `/metrics` counted each request several times.
 
 ### Changed
 

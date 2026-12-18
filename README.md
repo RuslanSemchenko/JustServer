@@ -144,6 +144,12 @@ Plugins are disabled by default. Configure `wasm_enabled = true`,
 - Strict document root boundary validation
 - Optional `chroot()` filesystem isolation
 
+### Virtual Hosts & Routing
+- **Virtual hosts** - `host example.com, www.example.com { ... }` blocks with their own `document_root` and `index_file`; matching is case-insensitive, ignores the port and supports `*.example.com` wildcards, with a declared default host for everything else
+- **Location blocks** - exact (`=`), prefix and RE2 regex (`~`) matching, resolved in that order
+- **Directives** - `root`, `redirect`, `deny`, `allow`/`deny` by IP and CIDR (IPv4 and IPv6), `error_page`, `basic_auth` (SHA-256 hashes only, constant-time compare), `rate_limit` (per IP, per location) and `try_files`
+- **`include <glob>`** - split the configuration across files; the flat key/value syntax keeps working unchanged
+
 ### Operations
 - **Access log** - `combined` (NCSA) or one-line `json`, written to a file or stdout, with size-based rotation and `reopen()` on `SIGHUP` for external logrotate; every field is escaped, so a hostile `User-Agent` cannot forge a log line
 - **Graceful shutdown** - `SIGTERM`/`SIGINT` closes the listener, drains in-flight requests for up to `shutdown_grace_period_ms`, then exits; a second signal exits immediately
@@ -220,9 +226,9 @@ the build when line coverage drops below `MIN_LINE_COVERAGE` (55%).
 `build-cov/coverage-summary.txt` plus a browsable `build-cov/coverage-html/`.
 `llvm-profdata` and `llvm-cov` are taken from the directory next to the pinned
 `clang++-23` (on Debian/Ubuntu they are installed as `llvm-*-23`, so calling
-them by their plain name usually fails). Current totals: 60% of regions and
-64% of lines; the uncovered part is mostly code that needs real sockets
-(`stream`, `proxy`, `acme_client`).
+them by their plain name usually fails). Current totals: 61% of regions and
+64% of lines; the uncovered part is mostly `proxy` and `acme_client`, which
+need a live backend or a CA.
 
 ### Benchmarks
 
@@ -343,8 +349,8 @@ library.
 ├── CMakeLists.txt          # Build system (Clang 23+, -Werror, sanitizer/coverage options)
 ├── config/justserver.conf  # Documented sample configuration
 ├── include/ + src/         # Mirrored trees, one .hpp/.cpp pair per module
-│   ├── core/         server, worker, config, logger, access_log, metrics,
-│   │                 tracing, unicode, arena_allocator (header-only)
+│   ├── core/         server, worker, config, router, logger, access_log,
+│   │                 metrics, tracing, unicode, arena_allocator (header-only)
 │   ├── net/          stream, io_uring_loop, tls_context, http_client,
 │   │                 proxy, load_balancer, fastcgi_client
 │   ├── http/         http_parser, http2, http3, websocket, grpc_handler,
@@ -356,7 +362,7 @@ library.
 ├── deploy/                 # systemd unit, logrotate snippet, Dockerfile
 ├── SECURITY.md             # Vulnerability reporting policy
 ├── CHANGELOG.md            # Keep a Changelog / SemVer history
-├── tests/                  # Unit tests (tiny in-repo framework, test_main.cpp)
+├── tests/                  # Unit and end-to-end tests (tiny in-repo framework)
 ├── fuzz/                   # libFuzzer targets, seed corpora and dictionaries
 ├── scripts/                # Load, chaos, soak and nginx comparison benchmarks
 └── www/                    # Sample static content and test pages

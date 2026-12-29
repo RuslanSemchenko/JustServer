@@ -1,0 +1,4 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+# Fuzz corpora are raw bytes (CRLF matters)
+fuzz/corpus/** -text

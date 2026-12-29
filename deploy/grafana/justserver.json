@@ -1,0 +1,77 @@
+{
+  "title": "JustServer",
+  "uid": "justserver",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": { "from": "now-1h", "to": "now" },
+  "refresh": "30s",
+  "templating": {
+    "list": [
+      { "name": "datasource", "type": "datasource", "query": "prometheus" },
+      {
+        "name": "vhost", "type": "query", "datasource": { "uid": "${datasource}" },
+        "query": "label_values(justserver_vhost_responses_total, vhost)",
+        "includeAll": true, "multi": true, "current": { "text": "All", "value": "$__all" }
+      },
+      {
+        "name": "location", "type": "query", "datasource": { "uid": "${datasource}" },
+        "query": "label_values(justserver_vhost_responses_total{vhost=~\"$vhost\"}, location)",
+        "includeAll": true, "multi": true, "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Requests/s by vhost",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "legendFormat": "{{vhost}}",
+        "expr": "sum by (vhost) (rate(justserver_vhost_responses_total{vhost=~\"$vhost\",location=~\"$location\"}[$__rate_interval]))" }]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Responses/s by status class",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "legendFormat": "{{vhost}} {{code}}",
+        "expr": "sum by (vhost, code) (rate(justserver_vhost_responses_total{vhost=~\"$vhost\",location=~\"$location\"}[$__rate_interval]))" }]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "5xx ratio by location",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percentunit" } },
+      "targets": [{ "refId": "A", "legendFormat": "{{vhost}} {{location}}",
+        "expr": "sum by (vhost, location) (rate(justserver_vhost_responses_total{vhost=~\"$vhost\",location=~\"$location\",code=\"5xx\"}[$__rate_interval])) / clamp_min(sum by (vhost, location) (rate(justserver_vhost_responses_total{vhost=~\"$vhost\",location=~\"$location\"}[$__rate_interval])), 1e-9)" }]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Latency p50 / p95 / p99 (ms)",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        { "refId": "A", "legendFormat": "p50 {{vhost}} {{location}}",
+          "expr": "histogram_quantile(0.5, sum by (vhost, location, le) (rate(justserver_vhost_request_duration_ms_bucket{vhost=~\"$vhost\",location=~\"$location\"}[$__rate_interval])))" },
+        { "refId": "B", "legendFormat": "p95 {{vhost}} {{location}}",
+          "expr": "histogram_quantile(0.95, sum by (vhost, location, le) (rate(justserver_vhost_request_duration_ms_bucket{vhost=~\"$vhost\",location=~\"$location\"}[$__rate_interval])))" },
+        { "refId": "C", "legendFormat": "p99 {{vhost}} {{location}}",
+          "expr": "histogram_quantile(0.99, sum by (vhost, location, le) (rate(justserver_vhost_request_duration_ms_bucket{vhost=~\"$vhost\",location=~\"$location\"}[$__rate_interval])))" }
+      ]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Active connections",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "uid": "${datasource}" },
+      "targets": [{ "refId": "A", "expr": "justserver_connections_active" }]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Blocked (WAF / DDoS) per second",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "legendFormat": "waf", "expr": "rate(justserver_waf_blocks_total[$__rate_interval])" },
+        { "refId": "B", "legendFormat": "ip", "expr": "rate(justserver_blocked_ips_total[$__rate_interval])" }
+      ]
+    }
+  ]
+}

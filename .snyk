@@ -1,0 +1,12 @@
+# Snyk (https://snyk.io) policy file
+version: v1.25.0
+# Test code, fuzz corpus generators and sample content are not shipped in the
+# server binary; their findings (test keys, weak hashes, DOM XSS in www/) are noise.
+exclude:
+  global:
+    - tests/**
+    - fuzz/corpus/**
+    - bench/**
+    - scripts/**
+    - www/**
+    - docs/**

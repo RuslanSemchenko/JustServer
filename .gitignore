@@ -1,0 +1,37 @@
+# Build directories
+build/
+build-*/
+cmake-build-*/
+
+# IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Compiled objects
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+
+# Binary
+justserver
+
+# Fuzzing working corpus and findings (seed corpora under fuzz/corpus are tracked)
+.fuzz-corpus/
+crash-*
+leak-*
+timeout-*
+oom-*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# TLS certificates (never commit these)
+*.pem
+*.key
+*.crt

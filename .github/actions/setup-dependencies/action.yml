@@ -1,0 +1,107 @@
+name: Install JustServer build dependencies
+description: Install system packages and build ngtcp2/nghttp3 for JustServer
+
+runs:
+  using: composite
+  steps:
+    - name: Install system dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          cmake git pkg-config wget \
+          libssl-dev zlib1g-dev libre2-dev liburing-dev \
+          libbrotli-dev libzstd-dev libgnutls28-dev
+
+    - name: Install Clang 23
+      shell: bash
+      env:
+        LLVM_VERSION: "23.1.3"
+        # SHA-256 of LLVM-23.1.3-Linux-X64.tar.xz as published in the GitHub
+        # release metadata for llvmorg-23.1.3. Bump together with LLVM_VERSION.
+        LLVM_SHA256: "ca9fe385a5d9e2d88132dc0e23a00e9f87f38fa75f67207b5e457d208e71d013"
+      run: |
+        set -euo pipefail
+        version="${LLVM_VERSION}"
+        url="https://github.com/llvm/llvm-project/releases/download/llvmorg-${version}/LLVM-${version}-Linux-X64.tar.xz"
+        install_dir="${HOME}/llvm-23"
+        mkdir -p "${install_dir}"
+        wget -q -O /tmp/llvm.tar.xz "${url}"
+        echo "${LLVM_SHA256}  /tmp/llvm.tar.xz" | sha256sum --check --strict -
+        tar -xf /tmp/llvm.tar.xz -C "${install_dir}" --strip-components=1
+        rm -f /tmp/llvm.tar.xz
+        bin="${install_dir}/bin"
+        if [ ! -x "${bin}/clang++" ]; then
+          echo "clang++ missing in ${bin}" >&2
+          ls -la "${install_dir}" >&2 || true
+          exit 1
+        fi
+        # The release tarball ships unsuffixed binaries. The build pins
+        # clang++-23 explicitly, so expose that name on the default PATH
+        # (/usr/local/bin is always present, unlike a $GITHUB_PATH entry
+        # that only applies to later steps).
+        sudo ln -sf "${bin}/clang" /usr/local/bin/clang-23
+        sudo ln -sf "${bin}/clang++" /usr/local/bin/clang++-23
+        echo "${bin}" >> "$GITHUB_PATH"
+
+    - name: Verify Clang version
+      shell: bash
+      run: |
+        set -euo pipefail
+        command -v clang++-23
+        clang++-23 --version
+        major=$(clang++-23 -dumpversion | cut -d. -f1)
+        if [ "$major" != "23" ]; then
+          echo "Expected Clang 23, found $major" >&2
+          exit 1
+        fi
+
+    - name: Build and install libmaxminddb
+      shell: bash
+      env:
+        # Ubuntu noble ships 1.9.1, which leaks in MMDB_open() on invalid
+        # databases (fixed in 1.12.0) and fails fuzz_mmdb under LeakSanitizer.
+        LIBMAXMINDDB_TAG: "1.14.1"
+      run: |
+        set -euo pipefail
+        git clone --branch "${LIBMAXMINDDB_TAG}" --depth 1 https://github.com/maxmind/libmaxminddb.git /tmp/libmaxminddb
+        cmake -S /tmp/libmaxminddb -B /tmp/libmaxminddb/build \
+          -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
+        cmake --build /tmp/libmaxminddb/build --parallel "$(nproc)"
+        sudo cmake --install /tmp/libmaxminddb/build
+        sudo ldconfig
+
+    - name: Build and install nghttp3
+      shell: bash
+      env:
+        # Pinned release tag: never build a moving default branch in CI.
+        NGHTTP3_TAG: v1.9.0
+      run: |
+        set -euo pipefail
+        git clone --branch "${NGHTTP3_TAG}" --depth 1 https://github.com/ngtcp2/nghttp3.git /tmp/nghttp3
+        git -C /tmp/nghttp3 submodule update --init --recursive
+        cmake -S /tmp/nghttp3 -B /tmp/nghttp3/build \
+          -DENABLE_LIB_ONLY=ON -DBUILD_TESTING=OFF
+        cmake --build /tmp/nghttp3/build --parallel "$(nproc)"
+        sudo cmake --install /tmp/nghttp3/build
+
+    - name: Build and install ngtcp2 with GnuTLS
+      shell: bash
+      env:
+        # Pinned release tag: never build a moving default branch in CI.
+        NGTCP2_TAG: v1.9.1
+      run: |
+        set -euo pipefail
+        git clone --branch "${NGTCP2_TAG}" --depth 1 https://github.com/ngtcp2/ngtcp2.git /tmp/ngtcp2
+        git -C /tmp/ngtcp2 submodule update --init --recursive
+        cmake -S /tmp/ngtcp2 -B /tmp/ngtcp2/build \
+          -DENABLE_OPENSSL=OFF \
+          -DENABLE_GNUTLS=ON \
+          -DENABLE_WOLFSSL=OFF \
+          -DENABLE_BORINGSSL=OFF \
+          -DENABLE_PICOTLS=OFF \
+          -DENABLE_LIB_ONLY=ON \
+          -DBUILD_TESTING=OFF
+        cmake --build /tmp/ngtcp2/build --parallel "$(nproc)"
+        sudo cmake --install /tmp/ngtcp2/build
+        sudo ldconfig

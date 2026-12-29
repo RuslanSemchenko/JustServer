@@ -1,0 +1,175 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Unit tests (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_CXX_COMPILER=clang++-23
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTS=ON
+          -DBUILD_FUZZ=OFF
+          -DSANITIZE=ON
+
+      - name: Build tests
+        run: cmake --build build --target justserver_tests --parallel "$(nproc)"
+
+      - name: Run tests
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+
+  tsan:
+    name: Unit tests (ThreadSanitizer)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build-tsan
+          -DCMAKE_CXX_COMPILER=clang++-23
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTS=ON
+          -DBUILD_FUZZ=OFF
+          -DSANITIZE_THREAD=ON
+
+      - name: Build tests
+        run: cmake --build build-tsan --target justserver_tests --parallel "$(nproc)"
+
+      - name: Run tests
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: ctest --test-dir build-tsan --output-on-failure
+
+  clang-tidy:
+    name: clang-tidy (changed files)
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # Needed for `git diff origin/main...HEAD`.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Configure (compile_commands.json only)
+        run: >-
+          cmake -S . -B build-tidy
+          -DCMAKE_CXX_COMPILER=clang++-23
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTS=ON
+          -DBUILD_FUZZ=OFF
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Run clang-tidy on changed sources
+        shell: bash
+        run: |
+          set -uo pipefail
+          # fetch-depth: 0 above gives us full history, so the merge base with
+          # the target branch is available locally.
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR \
+            "origin/${GITHUB_BASE_REF:-main}...HEAD" -- '*.cpp')
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No changed .cpp files, nothing to lint."
+            exit 0
+          fi
+          printf 'Linting:\n%s\n' "${files[*]}"
+          # clang-tidy ships next to the pinned clang++-23; the LLVM release
+          # tarball installs it unsuffixed, so prefer clang-tidy-23 when the
+          # distro package provides it and fall back to the tarball copy.
+          TIDY=$(command -v clang-tidy-23 || true)
+          if [ -z "$TIDY" ]; then
+            TIDY="$(dirname "$(readlink -f "$(command -v clang++-23)")")/clang-tidy"
+          fi
+          # Only WarningsAsErrors from .clang-tidy (bugprone-*, clang-analyzer-*)
+          # fail the PR; the other diagnostics are reported as warnings.
+          "$TIDY" -p build-tidy "${files[@]}"
+
+  coverage:
+    name: Coverage report
+    runs-on: ubuntu-24.04
+    env:
+      # Blocking gate. Kept with headroom below the current value (~72% lines)
+      # so unrelated noise does not break PRs; raise it as coverage grows.
+      MIN_LINE_COVERAGE: "70"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build-cov
+          -DCMAKE_CXX_COMPILER=clang++-23
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTS=ON
+          -DBUILD_FUZZ=OFF
+          -DCOVERAGE=ON
+
+      - name: Build tests
+        run: cmake --build build-cov --target justserver_tests --parallel "$(nproc)"
+
+      - name: Run tests and generate report
+        run: |
+          # llvm-profdata / llvm-cov ship next to the pinned clang++-23.
+          LLVM_BIN=$(dirname "$(readlink -f "$(command -v clang++-23)")")
+          cd build-cov
+          LLVM_PROFILE_FILE="$PWD/justserver.profraw" ./justserver_tests
+          "$LLVM_BIN/llvm-profdata" merge -sparse justserver.profraw -o justserver.profdata
+          "$LLVM_BIN/llvm-cov" report ./justserver_tests \
+            -instr-profile=justserver.profdata \
+            -ignore-filename-regex='(tests|fuzz)/' | tee coverage-summary.txt
+          "$LLVM_BIN/llvm-cov" show ./justserver_tests \
+            -instr-profile=justserver.profdata \
+            -ignore-filename-regex='(tests|fuzz)/' \
+            -format=html -output-dir=coverage-html
+
+      - name: Enforce minimum line coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary=build-cov/coverage-summary.txt
+          # The TOTAL row of `llvm-cov report` carries four percentages, in
+          # order: regions, functions, lines, branches. Take the third one.
+          total_line=$(grep -E '^TOTAL' "$summary" | tail -n 1)
+          if [ -z "$total_line" ]; then
+            echo "error: no TOTAL row in $summary" >&2
+            exit 1
+          fi
+          lines_pct=$(echo "$total_line" | grep -oE '[0-9]+\.[0-9]+%' | sed -n '3p' | tr -d '%')
+          if [ -z "$lines_pct" ]; then
+            echo "error: could not parse line coverage from: $total_line" >&2
+            exit 1
+          fi
+          echo "Line coverage: ${lines_pct}% (minimum ${MIN_LINE_COVERAGE}%)"
+          if ! awk -v got="$lines_pct" -v min="$MIN_LINE_COVERAGE" 'BEGIN { exit !(got >= min) }'; then
+            echo "error: line coverage ${lines_pct}% is below the ${MIN_LINE_COVERAGE}% threshold" >&2
+            exit 1
+          fi
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-report
+          path: |
+            build-cov/coverage-summary.txt
+            build-cov/coverage-html
+          retention-days: 14

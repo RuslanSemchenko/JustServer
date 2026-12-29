@@ -1,0 +1,85 @@
+# libFuzzer dictionary for fuzz_wasm: module header, section ids, limits,
+# common opcodes and the hook names the plugin manager looks up.
+
+header="\x00asm\x01\x00\x00\x00"
+
+# Section ids
+sec_custom="\x00"
+sec_type="\x01"
+sec_import="\x02"
+sec_function="\x03"
+sec_table="\x04"
+sec_memory="\x05"
+sec_global="\x06"
+sec_export="\x07"
+sec_start="\x08"
+sec_element="\x09"
+sec_code="\x0a"
+sec_data="\x0b"
+
+# Types
+functype="\x60"
+type_i32="\x7f"
+type_i64="\x7e"
+type_f32="\x7d"
+type_f64="\x7c"
+type_funcref="\x70"
+blocktype_void="\x40"
+
+# Limits
+limits_min="\x00"
+limits_minmax="\x01"
+
+# Control flow
+op_unreachable="\x00"
+op_block="\x02"
+op_loop="\x03"
+op_if="\x04"
+op_br="\x0c"
+op_br_if="\x0d"
+op_br_table="\x0e"
+op_return="\x0f"
+op_call="\x10"
+op_call_indirect="\x11"
+op_end="\x0b"
+
+# Memory / variables
+op_local_get="\x20"
+op_local_set="\x21"
+op_global_get="\x23"
+op_global_set="\x24"
+op_i32_load="\x28"
+op_i64_load="\x29"
+op_i32_store="\x36"
+op_i64_store="\x37"
+op_memory_size="\x3f\x00"
+op_memory_grow="\x40\x00"
+
+# Constants and trap-prone arithmetic
+op_i32_const="\x41"
+op_i64_const="\x42"
+op_f32_const="\x43"
+op_f64_const="\x44"
+op_i32_div_s="\x6d"
+op_i32_div_u="\x6e"
+op_i32_rem_s="\x6f"
+op_i32_shl="\x74"
+op_i32_shr_s="\x75"
+op_i32_rotl="\x77"
+op_i32_trunc_f32_s="\xa8"
+op_i32_trunc_f64_s="\xaa"
+op_i64_trunc_f64_s="\xb0"
+
+# LEB128 edge encodings
+leb_max_u32="\xff\xff\xff\xff\x0f"
+leb_overlong="\x80\x80\x80\x80\x80\x00"
+leb_int_min="\x80\x80\x80\x80\x78"
+
+# Hook / export names
+hook_on_request="on_request"
+hook_on_response="on_response"
+hook_on_route="on_route"
+hook_on_auth="on_auth"
+hook_on_log="on_log"
+export_memory="memory"
+import_env="env"

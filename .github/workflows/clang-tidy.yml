@@ -1,0 +1,63 @@
+name: clang-tidy
+
+# Static analysis of the server sources with the repository's .clang-tidy.
+# Findings are advisory (WarningsAsErrors is empty in .clang-tidy); the job
+# fails only when clang-tidy itself reports an error (e.g. a source that does
+# not compile).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clang-tidy:
+    name: clang-tidy-23 (src)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Expose clang-tidy-23
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The LLVM release tarball installed by setup-dependencies ships an
+          # unsuffixed clang-tidy next to clang++.
+          sudo ln -sf "${HOME}/llvm-23/bin/clang-tidy" /usr/local/bin/clang-tidy-23
+          clang-tidy-23 --version
+
+      - name: Configure (compile_commands.json)
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_CXX_COMPILER=clang++-23
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTS=OFF
+          -DBUILD_FUZZ=OFF
+
+      - name: Run clang-tidy
+        shell: bash
+        run: |
+          set -uo pipefail
+          mapfile -t files < <(git ls-files 'src/*.cpp')
+          printf '%s\n' "${files[@]}" |
+            xargs -P "$(nproc)" -n 4 clang-tidy-23 -p build --quiet 2>&1 |
+            tee clang-tidy.log
+          status=${PIPESTATUS[1]}
+          echo "warnings: $(grep -c ': warning:' clang-tidy.log || true)"
+          echo "errors:   $(grep -c ': error:' clang-tidy.log || true)"
+          exit "$status"
+
+      - name: Upload clang-tidy log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clang-tidy-log
+          path: clang-tidy.log
+          if-no-files-found: ignore

@@ -1,0 +1,44 @@
+name: Performance
+
+# Micro-benchmark regression gate: the PR head and its base branch are built
+# with Release flags on the same runner and compared by scripts/perf_check.sh.
+# The job fails if any benchmark is more than 15% slower than the base.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  perf:
+    name: Micro-benchmark regression check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check out base branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: .perf-base
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Build Release (head)
+        run: |
+          cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Release \
+                -DBUILD_TESTS=OFF -DBUILD_FUZZ=OFF
+          cmake --build build --parallel "$(nproc)"
+
+      - name: Compare micro-benchmarks with base
+        env:
+          PERF_THRESHOLD_PCT: "15"
+          PERF_ROUNDS: "5"
+        run: scripts/perf_check.sh .perf-base .

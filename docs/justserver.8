@@ -1,0 +1,176 @@
+.TH JUSTSERVER 8 "December 2026" "JustServer 0.0.1" "System Administration"
+.SH NAME
+justserver \- high-performance, security-focused HTTP/1.1, HTTP/2 and HTTP/3 web server
+.SH SYNOPSIS
+.B justserver
+.RB [ \-c
+.IR config ]
+.RB [ \-p
+.IR port ]
+.RB [ \-d
+.IR docroot ]
+.RB [ \-w
+.IR workers ]
+.RB [ \-\-no\-tls ]
+.RB [ \-\-no\-waf ]
+.RB [ \-\-no\-fcgi ]
+.RB [ \-t | \-\-test\-config ]
+.RB [ \-h | \-\-help ]
+.SH DESCRIPTION
+.B justserver
+is a web server for Linux built around an epoll reactor with worker threads
+(optionally io_uring). Every request passes through a DDoS guard, TLS 1.3,
+the HTTP parser, a web application firewall and a router before it reaches a
+handler: static files, FastCGI, reverse proxy or sandboxed WASM plugins.
+HTTP/2 and HTTP/3 (QUIC) are supported.
+.PP
+Command-line options override the values read from the configuration file.
+.SH OPTIONS
+.TP
+.BI \-c " path"
+Configuration file to load. Default:
+.IR /etc/justserver/justserver.conf .
+.TP
+.BI \-p " port"
+TCP port to listen on. Default: 8443.
+.TP
+.BI \-d " path"
+Document root for static files. Default:
+.IR /var/www/html .
+.TP
+.BI \-w " count"
+Number of worker threads. Default: number of CPU cores.
+.TP
+.B \-\-no\-tls
+Disable TLS and serve plain HTTP.
+.TP
+.B \-\-no\-waf
+Disable the web application firewall.
+.TP
+.B \-\-no\-fcgi
+Disable FastCGI.
+.TP
+.BR \-t ", " \-\-test\-config
+Validate the configuration and exit. The exit status is 0 if the
+configuration is valid.
+.TP
+.BR \-h ", " \-\-help
+Print a usage summary and exit.
+.SH SIGNALS
+.TP
+.B SIGHUP
+Reload the configuration without dropping connections (hot reload).
+.TP
+.BR SIGINT ", " SIGTERM
+Graceful shutdown: stop accepting connections and let in-flight requests
+drain for up to
+.BR shutdown_grace_period_ms .
+.SH CONFIGURATION
+The configuration file consists of
+.I key
+=
+.I value
+lines; lines starting with
+.B #
+are comments. The documented sample
+.I /etc/justserver/justserver.conf
+lists every key with its default value. Keys by area:
+.TP
+.B Network and workers
+port, bind_address, backlog, worker_threads, max_total_connections,
+max_connections_per_ip, max_open_files, max_memory_bytes, max_request_size,
+header_read_timeout_ms, request_body_timeout_ms, shutdown_grace_period_ms,
+rate_limit_rps, rate_limit_burst
+.TP
+.B Static files
+document_root, index_file, precompressed_static, chroot_enabled, drop_uid,
+drop_gid
+.TP
+.B TLS
+tls_enabled, tls_cert, tls_key, tls_session_tickets, tls_session_timeout,
+ocsp_staple_file, mtls_enabled, mtls_ca_cert.
+Only TLS 1.3 is accepted.
+.TP
+.B HTTP/3
+http3_enabled (off by default), http3_port, http3_require_retry
+.TP
+.B ACME (Let's Encrypt)
+acme_enabled (off by default), acme_domains, acme_email, acme_storage,
+acme_directory_url, acme_use_staging, acme_account_key_secret.
+The account key is encrypted at rest when acme_account_key_secret or the
+JUSTSERVER_ACME_KEY_SECRET environment variable is set; an existing
+plaintext key is converted on start. Domain private keys are not encrypted.
+.TP
+.B Security headers
+security_headers_enabled, hsts_enabled, hsts_value, csp_enabled, csp_value,
+xfo_enabled, xfo_value, xcto_enabled, xxss_enabled, referrer_policy_enabled,
+referrer_policy_value, server_header
+.TP
+.B WAF
+waf_enabled, waf_body_inspection_limit
+.TP
+.B Anti-bot and GeoIP
+antibot_enabled, antibot_rate_limit_enabled, antibot_rate_limit_rps,
+antibot_rate_limit_burst, antibot_js_challenge_enabled, antibot_pow_enabled,
+antibot_pow_difficulty, antibot_ja3_enabled, antibot_tarpit_enabled,
+antibot_geoip_enabled, antibot_geoip_database, antibot_blocked_countries
+(comma-separated ISO 3166-1 alpha-2 codes; requires a MaxMind .mmdb file)
+.TP
+.B JWT edge validation
+jwt_enabled, jwt_hmac_secret, jwt_public_key, jwt_required_issuer,
+jwt_required_audience, jwt_clock_skew_seconds
+.TP
+.B Reverse proxy
+proxy_enabled, proxy_route, proxy_algorithm, proxy_connect_timeout_ms,
+proxy_read_timeout_ms, proxy_max_retries
+.TP
+.B FastCGI
+fastcgi_enabled, fastcgi_socket (UNIX socket; no processes are spawned)
+.TP
+.B Cache and compression
+cache_enabled, cache_max_entries, cache_max_memory_mb,
+cache_default_ttl_seconds, cache_stale_while_revalidate_seconds,
+compression_enabled, compression_min_size, compression_brotli_quality,
+compression_zstd_level
+.TP
+.B WASM plugins
+wasm_enabled (off by default), wasm_plugin_dir, wasm_max_memory_mb,
+wasm_timeout_ms
+.TP
+.B Observability
+log_level, access_log_enabled, access_log_path, access_log_format
+(e.g. combined), access_log_max_size_mb, access_log_keep, tracing_enabled,
+health_endpoints_enabled, metrics_localhost_only (on by default)
+.SH FILES
+.TP
+.I /etc/justserver/justserver.conf
+Main configuration file.
+.TP
+.I /usr/share/justserver/www
+Sample static content.
+.TP
+.I /var/log/justserver
+Default log directory when run by the systemd unit.
+.TP
+.I justserver.service
+systemd unit; reload with
+.BR "systemctl reload justserver" .
+.SH EXIT STATUS
+0 on normal shutdown or valid configuration with
+.BR \-t ;
+non-zero on invalid arguments, invalid configuration or startup failure.
+.SH EXAMPLES
+Serve a local directory over plain HTTP on port 8080:
+.PP
+.RS
+.B justserver \-d ./www \-p 8080 \-\-no\-tls
+.RE
+.PP
+Check a configuration before reloading:
+.PP
+.RS
+.B justserver \-t \-c /etc/justserver/justserver.conf && systemctl reload justserver
+.RE
+.SH SEE ALSO
+.BR systemctl (1),
+.BR openssl (1)

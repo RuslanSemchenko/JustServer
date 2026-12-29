@@ -1,0 +1,23 @@
+[Unit]
+Description=JustServer listening sockets (systemd socket activation)
+
+[Socket]
+# Must match bind_address/port (and http3_port) in justserver.conf. Every
+# IPv4/IPv6 TCP listener passed in LISTEN_FDS is accepted on; a UDP socket is
+# handed to HTTP/3 when http3_enabled = true (matched by port, or by the name
+# "http3"/"quic" from a separate unit with FileDescriptorName=). Sockets that
+# do not match are closed. systemd keeps them open while justserver.service
+# restarts, so new connections queue instead of being refused.
+ListenStream=0.0.0.0:8443
+ListenStream=[::]:8443
+# Remove if HTTP/3 is disabled
+ListenDatagram=0.0.0.0:8443
+BindIPv6Only=ipv6-only
+Backlog=512
+NoDelay=true
+ReusePort=true
+FileDescriptorName=https
+Service=justserver.service
+
+[Install]
+WantedBy=sockets.target

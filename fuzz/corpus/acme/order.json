@@ -1,0 +1,1 @@
+{"status":"pending","identifiers":[{"type":"dns","value":"example.com"}],"authorizations":["https://acme.example/authz/1"],"finalize":"https://acme.example/order/1/finalize","expires":"2026-01-01T00:00:00Z"}

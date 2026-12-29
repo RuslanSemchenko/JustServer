@@ -1,0 +1,22 @@
+#!/bin/sh
+# Post-install script shared by the DEB and RPM packages.
+# Creates the unprivileged system account used by justserver.service.
+set -e
+
+if ! getent group justserver >/dev/null 2>&1; then
+    groupadd --system justserver
+fi
+if ! getent passwd justserver >/dev/null 2>&1; then
+    useradd --system --gid justserver --no-create-home \
+            --home-dir /nonexistent --shell /usr/sbin/nologin justserver
+fi
+
+mkdir -p /var/log/justserver
+chown justserver:justserver /var/log/justserver
+chmod 0750 /var/log/justserver
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+exit 0

@@ -602,5 +602,38 @@ void run_wasm_tests() {
         std::filesystem::remove(path);
     }
 
+    // Static data and globals must not carry over from one hook call to the next.
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "justserver-test-state";
+        std::filesystem::remove_all(dir);
+
+        js::PluginManager::Config config;
+        config.enabled = true;
+        config.plugin_dir = dir.string();
+        // A missing directory or a broken module must stop the start-up.
+        assert(!js::PluginManager(config).load_plugins());
+        std::filesystem::create_directory(dir);
+        {
+            std::ofstream file(dir / "broken.wasm", std::ios::binary);
+            file << "not wasm";
+        }
+        assert(!js::PluginManager(config).load_plugins());
+        std::filesystem::remove(dir / "broken.wasm");
+        {
+            std::ofstream file(dir / "state.wasm", std::ios::binary);
+            file.write(reinterpret_cast<const char*>(k_state_wasm), sizeof(k_state_wasm));
+        }
+        config.instances_per_plugin = 1;
+        js::PluginManager manager(config);
+        assert(manager.load_plugins());
+        js::HttpRequest request;
+        js::HttpResponse response;
+        for (int i = 0; i < 3; ++i) {
+            assert(manager.execute_hook(js::PluginHook::ON_REQUEST, request, response,
+                                        "127.0.0.1").continue_processing);
+        }
+        std::filesystem::remove_all(dir);
+    }
+
     std::cout << "  [PASS] built-in WebAssembly interpreter\n";
 }

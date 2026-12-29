@@ -218,6 +218,8 @@ struct WasmInterpreter::Impl {
     std::vector<uint32_t> function_types;
     std::vector<FunctionBody> bodies;
     std::vector<Global> globals;
+    std::vector<uint8_t> initial_memory;
+    std::vector<Global> initial_globals;
     // The single funcref table; an empty slot is a null reference.
     std::vector<std::optional<uint32_t>> table;
     bool has_table = false;
@@ -246,6 +248,8 @@ struct WasmInterpreter::Impl {
         function_types.clear();
         bodies.clear();
         globals.clear();
+        initial_memory.clear();
+        initial_globals.clear();
         table.clear();
         has_table = false;
         exports.clear();

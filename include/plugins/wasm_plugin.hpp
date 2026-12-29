@@ -90,6 +90,9 @@ public:
     // Set host functions that the WASM module can call
     virtual void set_host_functions(const PluginHostFunctions& funcs) = 0;
 
+    // Restore memory and globals to their state right after loading.
+    virtual void reset_instance() {}
+
     // Get/set memory shared with the WASM module
     virtual bool write_memory(uint32_t offset, const void* data, size_t len) = 0;
     virtual bool read_memory(uint32_t offset, void* data, size_t len) = 0;
@@ -109,6 +112,9 @@ public:
         size_t max_memory_per_plugin = 64 * 1024 * 1024; // 64 MB
         std::chrono::milliseconds execution_timeout{100}; // 100ms max per hook
         bool enabled = false; // Disabled by default
+        // Copies of each module, so that workers do not queue on one plugin.
+        // 0 means one per CPU, at most 8.
+        size_t instances_per_plugin = 0;
     };
 
     PluginManager();
@@ -148,10 +154,14 @@ public:
     bool has_plugins_for(PluginHook hook) const;
 
 private:
+    struct Instance {
+        std::mutex mutex;
+        std::unique_ptr<WasmRuntime> runtime;
+    };
+
     struct LoadedPlugin {
         PluginInfo info;
-        std::unique_ptr<WasmRuntime> runtime;
-        std::unique_ptr<std::mutex> runtime_mutex = std::make_unique<std::mutex>();
+        std::vector<std::unique_ptr<Instance>> instances;
         std::string path;
     };
 

@@ -111,7 +111,7 @@ A high-performance C++23 web server for Linux with built-in security: DDoS prote
 ### Configuration keys not covered above
 Top-level keys parsed from the config file (see `config/justserver.conf`): `bind_address`, `port`, `backlog`, `worker_threads`, `tls_enabled`, `tls_cert`, `tls_key`, `max_connections_per_ip`, `header_read_timeout_ms`, `request_body_timeout_ms`, `max_request_size`, `rate_limit_rps`, `rate_limit_burst`, `max_total_connections`, `max_memory_bytes`, `max_open_files`, `drop_uid`, `drop_gid`, `metrics_localhost_only` (default `true`), `server_header`, `document_root`, `index_file`, `chroot_enabled`, `fastcgi_enabled`, `fastcgi_socket`, `waf_enabled`, `log_level`, `access_log_enabled`, `access_log_path`, `access_log_format`, `access_log_max_size_mb`, `access_log_keep`, and the security-header keys `security_headers_enabled`, `csp_enabled`, `csp_value`, `hsts_enabled`, `hsts_value`, `xcto_enabled`, `xxss_enabled`, `xfo_enabled`, `xfo_value`, `referrer_policy_enabled`, `referrer_policy_value`.
 
-The JWT, compression, multi-backend proxy (`proxy_route` & co.), microcache, tracing and anti-bot modules (except `antibot_geoip_enabled`, `antibot_geoip_database`, `antibot_blocked_countries`) are not yet configurable from the config file; the keys shown commented out in the sample config are ignored and the built-in defaults apply.
+The JWT, compression, upstream pool, microcache, tracing and anti-bot options are also read from the config file; see [Configuration](#configuration).
 
 ### JWT Edge Validation
 - Validates JWT tokens at the edge (HS256, RS256, ES256)
@@ -146,7 +146,9 @@ The JWT, compression, multi-backend proxy (`proxy_route` & co.), microcache, tra
 - Multi-value support: functions with several results (up to 1024 per type) and `block`/`loop`/`if` with type-index block types and parameters; stack shapes are checked at every block boundary. Exported hooks must still return at most one value
 - Module bytes are validated strictly: LEB128 width and unused bits checked, bounded section/vector counts, and a rejected module never reaches execution
 - Exported hooks, in order: `on_request`, `on_auth`, `on_route` (before routing; non-zero ends the request with the plugin's response, and an `on_auth` denial defaults to 403), then `on_response`, and `on_log` after the request (return value ignored)
-- Linear-memory limits, bounds-checked memory access, call-depth limit, and per-hook instruction/time budgets
+- Limits per hook call: 1,000,000 instructions, `wasm_timeout_ms` (default 100), call depth 128, 65536 operand stack values per frame; linear memory up to `wasm_max_memory_mb` (default 64), bounds-checked
+- Every hook call starts from the module's initial memory and globals; use `kv_set` to keep state
+- Each plugin is loaded once per CPU (at most 8) so workers do not queue on it; a plugin that fails to load stops the server
 - `env`/`justserver` host imports for request/response data, logging, and the shared key-value store
 - Supports integer arithmetic, locals, function calls, structured control flow, and integer/float linear-memory loads and stores
 - Host string reads use `(output_ptr, capacity) -> byte_length`; string writes use `(ptr, byte_length)`. Header operations take `(name_ptr, name_length, value_ptr, value_length)`.
@@ -215,14 +217,17 @@ Plugins are disabled by default. Configure `wasm_enabled = true`,
 - Linux (kernel 5.10+ for io_uring)
 - [Clang 23](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.0) (zero warnings policy: `-Wall -Wextra -Wpedantic -Werror`)
 - CMake 3.20+
-- OpenSSL 3.x, RE2, liburing, Brotli, Zstd, libmaxminddb
+- OpenSSL 3.x, zlib, RE2, liburing, Brotli, Zstd, libmaxminddb, GnuTLS, ngtcp2 (with `ngtcp2_crypto_gnutls`), nghttp3; CI builds ngtcp2 1.9.1 and nghttp3 1.9.0 from source
 
 ### Build Steps
 
 ```bash
 # Install dependencies (Debian/Ubuntu)
 sudo apt install cmake libssl-dev libre2-dev liburing-dev \
-  libbrotli-dev libzstd-dev libmaxminddb-dev pkg-config
+  libbrotli-dev libzstd-dev libmaxminddb-dev pkg-config zlib1g-dev \
+  libgnutls28-dev libnghttp3-dev libngtcp2-dev libngtcp2-crypto-gnutls-dev
+# Older releases ship an ngtcp2 that is too old to compile HTTP/3: build it
+# from source as in .github/actions/setup-dependencies/action.yml
 
 # Install Clang 23 (https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.0)
 wget -q "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.0/LLVM-23.1.0-Linux-X64.tar.xz"
@@ -313,7 +318,7 @@ python3 fuzz/corpus/generate_wasm_corpus.py
   -dict=fuzz/wasm.dict fuzz/corpus/wasm
 ```
 
-Targets: `fuzz_wasm`, `fuzz_http_parser`, `fuzz_http_parser_diff`, `fuzz_http2`, `fuzz_http3`, `fuzz_waf`, `fuzz_jwt`, `fuzz_fastcgi`, `fuzz_websocket`, `fuzz_grpc`.
+Targets: `fuzz_wasm`, `fuzz_http_parser`, `fuzz_http_parser_diff`, `fuzz_http2`, `fuzz_http3`, `fuzz_waf`, `fuzz_jwt`, `fuzz_fastcgi`, `fuzz_websocket`, `fuzz_grpc`, `fuzz_proxy_protocol`, `fuzz_upstream_response`, `fuzz_config`, `fuzz_mmdb`, `fuzz_acme`, `fuzz_compression`, `fuzz_access_log`.
 `fuzz_http_parser_diff` compares `HttpParser` against a strict in-harness RFC 9112 reference parser and aborts on any request one accepts and the other rejects. `fuzz_http3` also feeds decrypted HTTP/3 streams straight into nghttp3 with the production callbacks.
 Seed corpora live in `fuzz/corpus/<target>/` and dictionaries in `fuzz/<target>.dict`; both are picked up automatically by the CI workflows.
 

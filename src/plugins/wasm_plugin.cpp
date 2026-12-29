@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <mutex>
 #include <shared_mutex>
+#include <system_error>
+#include <thread>
 
 namespace js {
 namespace {
@@ -52,41 +54,61 @@ bool PluginManager::load_plugins() {
         return true;
     }
 
-    if (!std::filesystem::exists(config_.plugin_dir)) {
-        LOG_WARN("WASM plugin directory does not exist: " + config_.plugin_dir);
-        return true;
+    // Fail closed: a plugin may be what enforces authentication, so the server
+    // must not run without one that the operator expects.
+    std::error_code error;
+    std::filesystem::directory_iterator entries(config_.plugin_dir, error);
+    if (error) {
+        LOG_ERROR("Cannot read WASM plugin directory " + config_.plugin_dir + ": " +
+                  error.message());
+        return false;
     }
 
-    int loaded = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(config_.plugin_dir)) {
-        if (entry.path().extension() == ".wasm") {
-            if (load_plugin(entry.path().string())) {
-                ++loaded;
-            }
-        }
+    std::vector<std::string> paths;
+    for (const std::filesystem::directory_iterator end; entries != end;
+         entries.increment(error)) {
+        if (entries->path().extension() == ".wasm") paths.push_back(entries->path().string());
+    }
+    if (error) {
+        LOG_ERROR("Cannot list WASM plugin directory: " + error.message());
+        return false;
+    }
+    // Hooks run in load order; make it independent of the file system.
+    std::sort(paths.begin(), paths.end());
+
+    size_t loaded = 0;
+    for (const auto& path : paths) {
+        if (load_plugin(path)) ++loaded;
     }
 
-    LOG_INFO("WASM plugins: loaded " + std::to_string(loaded) + " plugins from " + config_.plugin_dir);
-    return true;
+    LOG_INFO("WASM plugins: loaded " + std::to_string(loaded) + " plugins from " +
+             config_.plugin_dir);
+    return loaded == paths.size();
 }
 
 bool PluginManager::load_plugin(const std::string& path) {
     LOG_INFO("Loading WASM plugin: " + path);
 
-    auto runtime = std::make_unique<WasmInterpreter>(
-        config_.max_memory_per_plugin, config_.execution_timeout);
-    if (!runtime->load_module(path)) {
-        LOG_ERROR("Failed to load WASM module: " + path);
-        return false;
+    size_t count = config_.instances_per_plugin;
+    if (count == 0) {
+        count = std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 8);
     }
 
-    auto info = runtime->get_info();
-    info.name = std::filesystem::path(path).stem().string();
-
     LoadedPlugin plugin;
-    plugin.info = std::move(info);
-    plugin.runtime = std::move(runtime);
     plugin.path = path;
+    for (size_t i = 0; i < count; ++i) {
+        auto instance = std::make_unique<Instance>();
+        instance->runtime = std::make_unique<WasmInterpreter>(
+            config_.max_memory_per_plugin, config_.execution_timeout);
+        if (!instance->runtime->load_module(path)) {
+            LOG_ERROR("Failed to load WASM module: " + path);
+            return false;
+        }
+        plugin.instances.push_back(std::move(instance));
+    }
+
+    plugin.info = plugin.instances.front()->runtime->get_info();
+    plugin.info.name = std::filesystem::path(path).stem().string();
 
     LOG_INFO("WASM plugin loaded: " + plugin.info.name +
              " v" + plugin.info.version);
@@ -200,8 +222,22 @@ PluginResult PluginManager::execute_hook(PluginHook hook, HttpRequest& req, Http
             kv_store_[key] = value;
         };
 
-        std::lock_guard runtime_lock(*plugin.runtime_mutex);
-        plugin.runtime->set_host_functions(funcs);
+        // Take a free instance; if all are busy, wait for one.
+        const size_t count = plugin.instances.size();
+        const size_t first = std::hash<std::thread::id>{}(std::this_thread::get_id()) % count;
+        Instance* instance = plugin.instances[first].get();
+        std::unique_lock<std::mutex> runtime_lock(instance->mutex, std::try_to_lock);
+        for (size_t i = 1; i < count && !runtime_lock.owns_lock(); ++i) {
+            instance = plugin.instances[(first + i) % count].get();
+            runtime_lock = std::unique_lock<std::mutex>(instance->mutex, std::try_to_lock);
+        }
+        if (!runtime_lock.owns_lock()) {
+            instance = plugin.instances[first].get();
+            runtime_lock = std::unique_lock<std::mutex>(instance->mutex);
+        }
+        // Nothing left over from another client's request may be visible.
+        instance->runtime->reset_instance();
+        instance->runtime->set_host_functions(funcs);
 
         // Call the appropriate hook function
         std::string hook_name;
@@ -213,10 +249,10 @@ PluginResult PluginManager::execute_hook(PluginHook hook, HttpRequest& req, Http
             case PluginHook::ON_LOG:      hook_name = "on_log"; break;
         }
 
-        auto ret = plugin.runtime->call_function(hook_name);
+        auto ret = instance->runtime->call_function(hook_name);
         if (!ret) {
             result.continue_processing = false;
-            result.error = plugin.runtime->last_error();
+            result.error = instance->runtime->last_error();
             LOG_ERROR("[plugin:" + plugin.info.name + "] " +
                       (result.error.empty() ? "hook execution failed" : result.error));
             break;

@@ -406,8 +406,6 @@ if(BUILD_TESTS)
         tests/test_file_handler.cpp
     )
 
-    # Tests use assert() which is no-op in Release, causing unused variable warnings
-    target_compile_options(justserver_tests PRIVATE -Wno-unused-variable -Wno-unused-but-set-variable)
     # Keep assert() active in every build type so the test suites really check something
     target_compile_options(justserver_tests PRIVATE -UNDEBUG)
 

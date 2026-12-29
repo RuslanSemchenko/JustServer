@@ -21,6 +21,7 @@ public:
     bool load_module_bytes(const uint8_t* data, size_t len) override;
     std::optional<int32_t> call_function(const std::string& name) override;
     void set_host_functions(const PluginHostFunctions& funcs) override;
+    void reset_instance() override;
     bool write_memory(uint32_t offset, const void* data, size_t len) override;
     bool read_memory(uint32_t offset, void* data, size_t len) override;
     PluginInfo get_info() const override;

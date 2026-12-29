@@ -519,6 +519,8 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
             return false;
         }
     }
+    initial_memory = memory;
+    initial_globals = globals;
     module_loaded = true;
     return true;
 }

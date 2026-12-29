@@ -65,6 +65,12 @@ void WasmInterpreter::set_host_functions(const PluginHostFunctions& funcs) {
     impl_->host = funcs;
 }
 
+void WasmInterpreter::reset_instance() {
+    // assign() also undoes memory.grow. The table cannot change at run time.
+    impl_->memory.assign(impl_->initial_memory.begin(), impl_->initial_memory.end());
+    impl_->globals = impl_->initial_globals;
+}
+
 bool WasmInterpreter::write_memory(uint32_t offset, const void* data, size_t len) {
     if ((!data && len != 0) || !impl_->has_memory || !impl_->range(offset, len)) {
         impl_->fail("write_memory range is invalid");

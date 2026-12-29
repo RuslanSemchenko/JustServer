@@ -12,9 +12,9 @@ Transports: TCP+TLS 1.3, HTTP/2, HTTP/3 (QUIC via ngtcp2/nghttp3 + GnuTLS). I/O:
 ## Toolchain
 
 - Compiler: **Clang 23 only** (`clang++-23`). GCC is rejected by CMake.
-- Flags: `-Wall -Wextra -Wpedantic -Werror` (zero-warning policy), C++20, no extensions.
+- Flags: `-Wall -Wextra -Wpedantic -Werror` (zero-warning policy), C++23, no extensions.
 - System deps: OpenSSL 3, zlib, RE2, liburing, Brotli, Zstd, libmaxminddb, GnuTLS, ngtcp2 (+ `ngtcp2_crypto_gnutls`), nghttp3.
-- CI (`.github/workflows`): `build.yml` (Release build), `test.yml` (unit tests under ASan+UBSan), `fuzz.yml` (manual libFuzzer runs).
+- CI (`.github/workflows`): `build.yml` (Release build), `test.yml` (unit tests under ASan+UBSan), `fuzz-smoke.yml` (short libFuzzer run on push/PR, longer nightly), `fuzz.yml` (manual long runs).
 
 ## Build, test, fuzz
 
@@ -41,7 +41,7 @@ cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++-23 -DBUILD_FUZZ=ON -DBUILD
 - `include/<area>/*.hpp`, `src/<area>/*.cpp`: mirrored trees with one module per pair, grouped into `core/` (server, worker, config, logger, metrics, tracing, unicode, arena_allocator), `net/` (stream, io_uring_loop, tls_context, http_client, proxy, load_balancer, fastcgi_client), `http/` (http_parser, http2, http3, websocket, grpc_handler, compression, cache, file_handler), `security/` (waf, ddos_guard, anti_bot, jwt_validator, acme_client, mmdb_reader) and `plugins/` (wasm_interpreter, wasm_plugin). Headers are included with the area prefix: `#include "http/http_parser.hpp"`. Everything lives in `namespace js`.
 - `src/main.cpp`: CLI + signals only. All other sources are built into the static library `justserver_core` (list in `JS_CORE_SOURCES` in `CMakeLists.txt`).
 - `tests/`: unit tests with a tiny in-repo framework (`tests/test_main.cpp`: `TEST`, `ASSERT_TRUE/FALSE/EQ`, some suites expose `run_*_tests()` declared there). `assert()` stays active in tests (`-UNDEBUG`).
-- `fuzz/`: libFuzzer targets for http_parser, http2, http3, waf, jwt, fastcgi, wasm.
+- `fuzz/`: libFuzzer targets, one per `fuzz_*.cpp` file.
 - `config/justserver.conf`: documented sample config. `www/`: sample static content. `scripts/`: load/chaos/benchmark helpers.
 
 ## Code style

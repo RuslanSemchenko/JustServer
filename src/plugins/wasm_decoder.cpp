@@ -65,7 +65,17 @@ bool skip_instruction_immediate(Reader& reader, uint8_t opcode) {
         // Opcodes without an immediate that the interpreter implements.
         case 0x00: case 0x01: case 0x0f: case 0x1a: case 0x1b:
         case 0xa7: case 0xac: case 0xad:
+        case 0xc0: case 0xc1: case 0xc2: case 0xc3: case 0xc4:
             return true;
+        case 0xfc: { // only memory.copy (10) and memory.fill (11)
+            if (!reader.u32(ignored) || (ignored != 10 && ignored != 11)) return false;
+            uint8_t memory_index = 0;
+            const int count = ignored == 10 ? 2 : 1;
+            for (int i = 0; i < count; ++i) {
+                if (!reader.byte(memory_index) || memory_index != 0) return false;
+            }
+            return true;
+        }
         default:
             // Numeric opcodes 0x45..0x8a carry no immediate either. Everything
             // else (reference types, the 0xfc prefix, table opcodes, ...) is
@@ -174,11 +184,14 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
             return false;
         }
         if (section_id == 0) continue;
-        if (section_id > 11 || section_id <= previous_section) {
+        // The data count section (12) sits between element (9) and code (10).
+        const uint8_t rank = section_id == 12 ? 19
+                             : static_cast<uint8_t>(section_id * 2);
+        if (section_id > 12 || rank <= previous_section) {
             fail("invalid, duplicate, or unsupported section ordering");
             return false;
         }
-        previous_section = section_id;
+        previous_section = rank;
         Reader section(payload);
         uint32_t count = 0;
         switch (section_id) {
@@ -266,6 +279,105 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                         return false;
                     }
                     function_types.push_back(type_index);
+                }
+                break;
+            case 4: {
+                uint8_t element_type = 0;
+                uint32_t minimum = 0, maximum = 0;
+                bool has_maximum = false;
+                if (!section.u32(count) || count > 1) {
+                    fail("at most one table is supported");
+                    return false;
+                }
+                if (count == 1) {
+                    if (!section.byte(element_type) || element_type != 0x70 ||
+                        !read_limits(section, minimum, maximum, has_maximum) ||
+                        minimum > MAX_TABLE_ELEMENTS) {
+                        fail("invalid or too large table");
+                        return false;
+                    }
+                    has_table = true;
+                    table.resize(minimum);
+                }
+                break;
+            }
+            case 6:
+                if (!section.u32(count) || count > MAX_FUNCTIONS) {
+                    fail("invalid global section size");
+                    return false;
+                }
+                for (uint32_t i = 0; i < count; ++i) {
+                    Global global;
+                    uint8_t mutability = 0, opcode = 0, end = 0;
+                    int64_t constant = 0;
+                    std::span<const uint8_t> raw;
+                    if (!read_value_type(section, global.value.type) ||
+                        !section.byte(mutability) || mutability > 1 ||
+                        !section.byte(opcode)) {
+                        fail("invalid global");
+                        return false;
+                    }
+                    bool ok = false;
+                    switch (global.value.type) {
+                        case ValueType::I32:
+                            ok = opcode == 0x41 && section.s64(constant, 5);
+                            global.value.bits = static_cast<uint32_t>(constant);
+                            break;
+                        case ValueType::I64:
+                            ok = opcode == 0x42 && section.s64(constant, 10);
+                            global.value.bits = static_cast<uint64_t>(constant);
+                            break;
+                        case ValueType::F32:
+                        case ValueType::F64: {
+                            const bool wide = global.value.type == ValueType::F64;
+                            ok = opcode == (wide ? 0x44 : 0x43) &&
+                                 section.bytes(wide ? 8 : 4, raw);
+                            for (size_t b = 0; ok && b < raw.size(); ++b) {
+                                global.value.bits |= static_cast<uint64_t>(raw[b]) << (8 * b);
+                            }
+                            break;
+                        }
+                    }
+                    if (!ok || !section.byte(end) || end != 0x0b) {
+                        fail("unsupported global initializer");
+                        return false;
+                    }
+                    global.is_mutable = mutability == 1;
+                    globals.push_back(global);
+                }
+                break;
+            case 9:
+                if (!section.u32(count) || count > MAX_FUNCTIONS) {
+                    fail("invalid element section size");
+                    return false;
+                }
+                for (uint32_t i = 0; i < count; ++i) {
+                    uint32_t mode = 0, length = 0;
+                    uint8_t opcode = 0, end = 0;
+                    int64_t offset = 0;
+                    if (!section.u32(mode) || mode != 0 || !has_table ||
+                        !section.byte(opcode) || opcode != 0x41 ||
+                        !section.s64(offset, 5) || offset < 0 ||
+                        !section.byte(end) || end != 0x0b || !section.u32(length) ||
+                        static_cast<uint64_t>(offset) + length > table.size()) {
+                        fail("invalid or out-of-bounds element segment");
+                        return false;
+                    }
+                    for (uint32_t j = 0; j < length; ++j) {
+                        uint32_t function = 0;
+                        if (!section.u32(function) ||
+                            function >= imports.size() + function_types.size()) {
+                            fail("element references an invalid function");
+                            return false;
+                        }
+                        table[static_cast<size_t>(offset) + j] = function;
+                    }
+                }
+                break;
+            case 12:
+                if (!section.u32(count)) {
+                    fail("invalid data count section");
+                    return false;
                 }
                 break;
             case 5: {
@@ -400,7 +512,9 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
     for (const auto& [name, exp] : exports) {
         if ((exp.kind == 0 && exp.index >= imports.size() + function_types.size()) ||
             (exp.kind == 2 && (!has_memory || exp.index != 0)) ||
-            (exp.kind != 0 && exp.kind != 2)) {
+            (exp.kind == 1 && (!has_table || exp.index != 0)) ||
+            (exp.kind == 3 && exp.index >= globals.size()) ||
+            exp.kind > 3) {
             fail("export references an unsupported or invalid item: " + name);
             return false;
         }

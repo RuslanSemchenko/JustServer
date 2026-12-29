@@ -23,6 +23,7 @@ constexpr uint32_t WASM_PAGE_SIZE = 65536;
 constexpr uint32_t MAX_WASM32_PAGES = 65536;
 constexpr uint32_t MAX_FUNCTIONS = 10000;
 constexpr uint32_t MAX_LOCALS = 100000;
+constexpr uint32_t MAX_TABLE_ELEMENTS = 65536;
 constexpr uint32_t MAX_TYPE_VALUES = 100000;
 constexpr size_t MAX_CONTROL_DEPTH = 1024;
 constexpr size_t MAX_MODULE_SIZE = 64 * 1024 * 1024;
@@ -79,6 +80,11 @@ struct FunctionBody {
     std::vector<size_t> alternate;
 };
 
+struct Global {
+    Value value;
+    bool is_mutable = false;
+};
+
 struct Export {
     uint8_t kind = 0;
     uint32_t index = 0;
@@ -106,10 +112,9 @@ public:
         return true;
     }
 
-    // Unsigned LEB128, limited to 32 bits. Only the canonical (minimal)
-    // encoding is accepted: an overlong form such as 0x80 0x00 carries the
-    // same value but is rejected by the specification, and accepting it would
-    // let two different byte strings describe the same module.
+    // Unsigned LEB128, limited to 32 bits. Padded forms such as 0x80 0x00 are
+    // valid WebAssembly (wasm-ld emits them for relocations) as long as they
+    // stay within 5 bytes and the unused bits of the last byte are zero.
     bool u32(uint32_t& value) {
         uint64_t result = 0;
         for (unsigned i = 0; i < 5; ++i) {
@@ -119,9 +124,6 @@ public:
             if (shift == 28 && (part & 0xf0) != 0) return false;
             result |= static_cast<uint64_t>(part & 0x7f) << shift;
             if ((part & 0x80) == 0) {
-                // A terminating zero byte after at least one continuation byte
-                // only pads the encoding.
-                if (i > 0 && part == 0) return false;
                 value = static_cast<uint32_t>(result);
                 return true;
             }
@@ -130,9 +132,8 @@ public:
     }
 
     // Signed LEB128. max_bytes selects the target width (5 bytes => 32 bit,
-    // 10 bytes => 64 bit). Like u32 this rejects non-canonical encodings: a
-    // padded form, or a final byte whose spare bits are not a sign extension
-    // of the represented value.
+    // 10 bytes => 64 bit). Padded forms are allowed; a final byte whose spare
+    // bits are not a sign extension of the value is rejected.
     bool s64(int64_t& value, unsigned max_bytes = 10) {
         return signed_leb(value, max_bytes, max_bytes >= 10 ? 64u : max_bytes * 7 - 3);
     }
@@ -153,7 +154,6 @@ private:
         uint64_t result = 0;
         unsigned shift = 0;
         uint8_t part = 0;
-        uint8_t previous = 0;
         for (unsigned i = 0; i < max_bytes; ++i) {
             if (!byte(part)) return false;
             if (shift < 64) result |= static_cast<uint64_t>(part & 0x7f) << shift;
@@ -167,16 +167,11 @@ private:
                     const uint8_t sign = static_cast<uint8_t>(
                         (part & (1u << (used - 1))) ? spare : 0);
                     if ((part & spare) != sign) return false;
-                } else if (i > 0 &&
-                           ((part == 0x00 && (previous & 0x40) == 0) ||
-                            (part == 0x7f && (previous & 0x40) != 0))) {
-                    return false;
                 }
                 if (shift < 64 && (part & 0x40)) result |= (~uint64_t{0}) << shift;
                 value = std::bit_cast<int64_t>(result);
                 return true;
             }
-            previous = part;
         }
         return false;
     }
@@ -197,7 +192,10 @@ inline bool read_block_type(Reader& reader, const std::vector<FunctionType>& typ
     static constexpr ValueType singles[] = {ValueType::I32, ValueType::I64,
                                             ValueType::F32, ValueType::F64};
     int64_t raw = 0;
+    const size_t start = reader.position();
     if (!reader.s33(raw)) return false;
+    // 0x40 and the value types are single bytes, not padded integers.
+    if (raw < 0 && reader.position() - start != 1) return false;
     if (raw == -64) { // 0x40: empty
         out = {};
         return true;
@@ -219,6 +217,12 @@ struct WasmInterpreter::Impl {
     std::vector<Import> imports;
     std::vector<uint32_t> function_types;
     std::vector<FunctionBody> bodies;
+    std::vector<Global> globals;
+    // The single funcref table; an empty slot is a null reference.
+    std::vector<std::optional<uint32_t>> table;
+    bool has_table = false;
+    // Instructions executed, used to read the clock only now and then.
+    uint32_t ticks = 0;
     std::unordered_map<std::string, Export> exports;
     std::vector<uint8_t> memory;
     uint32_t memory_max_pages = 0;
@@ -241,6 +245,9 @@ struct WasmInterpreter::Impl {
         imports.clear();
         function_types.clear();
         bodies.clear();
+        globals.clear();
+        table.clear();
+        has_table = false;
         exports.clear();
         memory.clear();
         has_memory = false;

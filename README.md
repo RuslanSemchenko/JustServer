@@ -144,13 +144,14 @@ The JWT, compression, multi-backend proxy (`proxy_route` & co.), microcache, tra
 - **Experimental and disabled by default.** The interpreter is written in-tree and executes untrusted guest code, so treat it as the least mature subsystem here.
 - Built-in sandboxed interpreter for a documented WebAssembly MVP subset; no Wasmtime/Wasmer runtime dependency
 - Multi-value support: functions with several results (up to 1024 per type) and `block`/`loop`/`if` with type-index block types and parameters; stack shapes are checked at every block boundary. Exported hooks must still return at most one value
-- Module bytes are validated strictly: canonical LEB128 only, bounded section/vector counts, and a rejected module never reaches execution
-- Exported hooks: `on_request`, `on_response`, `on_route`, `on_auth`, `on_log`
+- Module bytes are validated strictly: LEB128 width and unused bits checked, bounded section/vector counts, and a rejected module never reaches execution
+- Exported hooks, in order: `on_request`, `on_auth`, `on_route` (before routing; non-zero ends the request with the plugin's response, and an `on_auth` denial defaults to 403), then `on_response`, and `on_log` after the request (return value ignored)
 - Linear-memory limits, bounds-checked memory access, call-depth limit, and per-hook instruction/time budgets
 - `env`/`justserver` host imports for request/response data, logging, and the shared key-value store
 - Supports integer arithmetic, locals, function calls, structured control flow, and integer/float linear-memory loads and stores
 - Host string reads use `(output_ptr, capacity) -> byte_length`; string writes use `(ptr, byte_length)`. Header operations take `(name_ptr, name_length, value_ptr, value_length)`.
-- WASI, tables/references, globals, start functions, floating-point arithmetic, SIMD, and multi-value are not supported
+- Module-defined globals, one funcref table with `call_indirect`, sign extension, `memory.copy` and `memory.fill` are supported
+- WASI, imported globals/tables/memory, start functions, floating-point arithmetic, most integer conversions, passive segments and SIMD are not supported
 
 Plugins are disabled by default. Configure `wasm_enabled = true`,
 `wasm_plugin_dir`, `wasm_max_memory_mb`, and `wasm_timeout_ms` in

@@ -8,6 +8,36 @@
 #include <shared_mutex>
 
 namespace js {
+namespace {
+
+// RFC 9110 token.
+bool valid_header_name(const std::string& name) {
+    constexpr std::string_view extra = "!#$%&'*+-.^_`|~";
+    return !name.empty() && std::all_of(name.begin(), name.end(), [&](unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+               (c >= 'A' && c <= 'Z') || extra.find(static_cast<char>(c)) != extra.npos;
+    });
+}
+
+// CR, LF and NUL would let a plugin start a new header or a new message.
+bool valid_header_value(const std::string& value) {
+    return value.find_first_of(std::string_view("\r\n\0", 3)) == std::string::npos;
+}
+
+// Header names are case-insensitive: replace every spelling, so that a value
+// sent by the client cannot survive next to the one set by the plugin.
+template <typename Headers>
+void replace_header(Headers& headers, const std::string& name, const std::string& value) {
+    std::erase_if(headers, [&](const auto& entry) {
+        return std::equal(entry.first.begin(), entry.first.end(), name.begin(), name.end(),
+                          [](unsigned char a, unsigned char b) {
+                              return std::tolower(a) == std::tolower(b);
+                          });
+    });
+    headers[name] = value;
+}
+
+} // namespace
 
 // === PluginManager ===
 
@@ -108,15 +138,30 @@ PluginResult PluginManager::execute_hook(PluginHook hook, HttpRequest& req, Http
         funcs.get_client_ip = [&]() { return client_ip; };
 
         funcs.set_request_header = [&](const std::string& name, const std::string& value) {
-            req.headers[name] = value;
+            if (!valid_header_name(name) || !valid_header_value(value)) {
+                LOG_WARN("[plugin:" + plugin.info.name + "] set_request_header rejected: invalid header");
+                return;
+            }
+            replace_header(req.headers, name, value);
             result.modified_request = true;
         };
         funcs.set_response_status = [&](int code) {
+            if (code < 200 || code > 599) {
+                LOG_WARN("[plugin:" + plugin.info.name + "] set_response_status rejected");
+                return;
+            }
             resp.status_code = code;
+            resp.status_text = code == 200 ? "OK" : code == 401 ? "Unauthorized"
+                : code == 403 ? "Forbidden" : code == 404 ? "Not Found"
+                : code == 429 ? "Too Many Requests" : "Plugin Response";
             result.modified_response = true;
         };
         funcs.set_response_header = [&](const std::string& name, const std::string& value) {
-            resp.headers[name] = value;
+            if (!valid_header_name(name) || !valid_header_value(value)) {
+                LOG_WARN("[plugin:" + plugin.info.name + "] set_response_header rejected: invalid header");
+                return;
+            }
+            replace_header(resp.headers, name, value);
             result.modified_response = true;
         };
         funcs.set_response_body = [&](const std::string& body) {
@@ -184,6 +229,26 @@ PluginResult PluginManager::execute_hook(PluginHook hook, HttpRequest& req, Http
     }
 
     return result;
+}
+
+PluginResult PluginManager::execute_request_hooks(HttpRequest& req, HttpResponse& resp,
+                                                  const std::string& client_ip) {
+    PluginResult total;
+    for (PluginHook hook : {PluginHook::ON_REQUEST, PluginHook::ON_AUTH,
+                            PluginHook::ON_ROUTE}) {
+        PluginResult step = execute_hook(hook, req, resp, client_ip);
+        total.modified_request |= step.modified_request;
+        total.modified_response |= step.modified_response;
+        if (step.continue_processing) continue;
+        total.continue_processing = false;
+        total.error = std::move(step.error);
+        if (hook == PluginHook::ON_AUTH && total.error.empty() && resp.status_code < 300) {
+            resp.status_code = 403;
+            resp.status_text = "Forbidden";
+        }
+        break;
+    }
+    return total;
 }
 
 std::vector<PluginInfo> PluginManager::list_plugins() const {

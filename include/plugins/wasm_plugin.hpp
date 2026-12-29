@@ -132,6 +132,12 @@ public:
     PluginResult execute_hook(PluginHook hook, HttpRequest& req, HttpResponse& resp,
                                const std::string& client_ip);
 
+    // Run ON_REQUEST, ON_AUTH and ON_ROUTE in that order, before routing.
+    // The first hook that returns non-zero (or fails) ends the request with
+    // `resp`. A denial by ON_AUTH is never turned into a success status.
+    PluginResult execute_request_hooks(HttpRequest& req, HttpResponse& resp,
+                                       const std::string& client_ip);
+
     // List loaded plugins
     std::vector<PluginInfo> list_plugins() const;
 

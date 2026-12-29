@@ -1,4 +1,5 @@
 #include "plugins/wasm_interpreter.hpp"
+#include "wasm_plugin_fixtures.hpp"
 
 #include <array>
 #include <atomic>
@@ -468,15 +469,13 @@ void run_wasm_tests() {
         assert(runtime.last_error().find("limit") != std::string::npos);
     }
 
-    // Non-canonical LEB128 must be rejected: the specification only allows the
-    // minimal encoding, and accepting padded forms would let two different
-    // byte strings describe the same module.
+    // Padded LEB128 is valid WebAssembly; unused bits and length are still checked.
     {
         js::WasmInterpreter runtime;
         // i32.const 0 written as 0x80 0x00 (two bytes instead of one).
         auto module = module_with_function({0x41, 0x80, 0x00, 0x0b});
-        assert(!runtime.load_module_bytes(module.data(), module.size()));
-        assert(!runtime.last_error().empty());
+        assert(runtime.load_module_bytes(module.data(), module.size()));
+        assert(runtime.call_function("main") == 0);
     }
     {
         js::WasmInterpreter runtime;
@@ -491,8 +490,7 @@ void run_wasm_tests() {
         // Type section count 1 encoded as 0x81 0x00.
         std::vector<uint8_t> module{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
         append_section(module, 1, {0x81, 0x00, 0x60, 0, 1, 0x7f});
-        assert(!runtime.load_module_bytes(module.data(), module.size()));
-        assert(runtime.last_error().find("type section") != std::string::npos);
+        assert(runtime.load_module_bytes(module.data(), module.size()));
     }
 
     // The plugin list is shared between worker threads: reading it while a
@@ -556,6 +554,52 @@ void run_wasm_tests() {
         assert(!runtime.load_module_bytes(module.data(), module.size()));
         assert(runtime.last_error().find("malformed instruction immediate") !=
                std::string::npos);
+    }
+
+    // Modules produced by a real compiler, not hand-written bytes.
+    {
+        js::WasmInterpreter runtime;
+        js::PluginHostFunctions host;
+        host.get_request_uri = [] { return std::string("/x"); };
+        runtime.set_host_functions(host);
+        assert(runtime.load_module_bytes(k_features_wasm, sizeof(k_features_wasm)));
+        // Twice: the stack pointer global has to be restored after a call.
+        assert(runtime.call_function("on_request") == 0);
+        assert(runtime.call_function("on_request") == 0);
+    }
+    {
+        const auto path = std::filesystem::temp_directory_path() /
+                          "justserver-test-hooks.wasm";
+        {
+            std::ofstream file(path, std::ios::binary);
+            file.write(reinterpret_cast<const char*>(k_hooks_wasm), sizeof(k_hooks_wasm));
+        }
+        js::PluginManager manager;
+        assert(manager.load_plugin(path.string()));
+        assert(manager.has_plugins_for(js::PluginHook::ON_AUTH));
+        assert(manager.has_plugins_for(js::PluginHook::ON_ROUTE));
+        assert(manager.has_plugins_for(js::PluginHook::ON_LOG));
+
+        js::HttpRequest request;
+        request.uri = "/public";
+        request.headers["x-user"] = "client";
+        js::HttpResponse response;
+        assert(manager.execute_request_hooks(request, response, "127.0.0.1")
+                   .continue_processing);
+        // The client's spelling must not survive next to the plugin's value.
+        assert(request.headers.size() == 1 && request.get_header("X-User") == "plugin");
+        assert(response.headers.empty());
+
+        request.uri = "/private";
+        js::HttpResponse denied;
+        const auto result = manager.execute_request_hooks(request, denied, "127.0.0.1");
+        assert(!result.continue_processing && result.error.empty());
+        assert(denied.status_code == 403 && denied.status_text == "Forbidden");
+
+        const auto logged = manager.execute_hook(js::PluginHook::ON_LOG, request,
+                                                 denied, "127.0.0.1");
+        assert(logged.error.empty());
+        std::filesystem::remove(path);
     }
 
     std::cout << "  [PASS] built-in WebAssembly interpreter\n";

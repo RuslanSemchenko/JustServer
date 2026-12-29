@@ -155,6 +155,15 @@ HttpResponse Worker::apply_error_page(HttpResponse resp, const LocationConfig* l
 
 void Worker::log_access(const HttpRequest* req, const std::string& client_ip,
                         int status_code, size_t bytes_sent, double duration_ms) const {
+    // ON_LOG observes the finished request: it works on copies, so it cannot
+    // change what is sent, and its return value is ignored.
+    if (req && plugin_manager_ && plugin_manager_->has_plugins_for(PluginHook::ON_LOG)) {
+        HttpRequest observed = *req;
+        HttpResponse outcome;
+        outcome.status_code = status_code;
+        // Failures are logged by the plugin manager itself.
+        (void)plugin_manager_->execute_hook(PluginHook::ON_LOG, observed, outcome, client_ip);
+    }
     if (!access_log_ || !access_log_->is_open()) return;
 
     AccessLogRecord record;
@@ -344,8 +353,7 @@ HttpResponse Worker::process_request(const HttpRequest& input_req,
 
     HttpResponse resp;
     if (plugin_manager_) {
-        auto plugin_result = plugin_manager_->execute_hook(
-            PluginHook::ON_REQUEST, req, resp, client_ip);
+        auto plugin_result = plugin_manager_->execute_request_hooks(req, resp, client_ip);
         if (!plugin_result.continue_processing) {
             if (!plugin_result.error.empty()) {
                 resp = HttpResponse::make_error(500, "Plugin execution failed");
@@ -860,8 +868,7 @@ bool Worker::respond(Http1Connection& conn, const HttpRequest& input_req) {
 
     if (plugin_manager_) {
         HttpResponse plugin_response;
-        auto plugin_result = plugin_manager_->execute_hook(
-            PluginHook::ON_REQUEST, req, plugin_response, client_ip);
+        auto plugin_result = plugin_manager_->execute_request_hooks(req, plugin_response, client_ip);
         if (!plugin_result.continue_processing) {
             if (!plugin_result.error.empty()) {
                 plugin_response = HttpResponse::make_error(500, "Plugin execution failed");
@@ -1678,6 +1685,24 @@ H2TunnelOpen Worker::open_h2_tunnel(const HttpRequest& request, std::string_view
         const auto parent = worker_tracer().extract_or_create(req);
         trace_context = parent.create_child();
         worker_tracer().inject(*trace_context, req);
+    }
+
+    if (plugin_manager_) {
+        HttpResponse plugin_response;
+        auto plugin_result = plugin_manager_->execute_request_hooks(req, plugin_response,
+                                                                    client_ip);
+        if (!plugin_result.continue_processing) {
+            if (!plugin_result.error.empty()) {
+                return refuse(500, "Plugin execution failed");
+            }
+            // A success status would read as an accepted tunnel.
+            if (plugin_response.status_code < 300) return refuse(403, "Access denied");
+            result.response = std::move(plugin_response);
+            apply_security_headers(result.response);
+            log_access(&req, client_ip, result.response.status_code,
+                       result.response.body.size(), 0.0);
+            return result;
+        }
     }
 
     if (router().enabled()) {

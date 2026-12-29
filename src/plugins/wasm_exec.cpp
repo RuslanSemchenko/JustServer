@@ -24,6 +24,7 @@ std::optional<Value> WasmInterpreter::Impl::call_export(std::string_view name) {
     }
     size_t fuel = 1'000'000;
     frame_values = 0;
+    ticks = 0;
     auto deadline = std::chrono::steady_clock::now() + timeout;
     auto result = invoke(index, {}, 0, fuel, deadline);
     if (!result) {
@@ -211,7 +212,10 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
     };
 
     while (!code.empty()) {
-        if (fuel == 0 || std::chrono::steady_clock::now() > deadline) {
+        // Reading the clock costs far more than a typical instruction. Host
+        // calls and bulk memory operations check it separately.
+        if (fuel == 0 || ((++ticks & 1023u) == 0 &&
+                          std::chrono::steady_clock::now() > deadline)) {
             fail("WebAssembly execution budget exceeded");
             return std::nullopt;
         }
@@ -328,11 +332,34 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                 // return unwinds every enclosing block of the frame.
                 if (!unwind(0, type.results)) return std::nullopt;
                 return function_results();
-            case 0x10: {
+            case 0x10: case 0x11: {
                 uint32_t index = 0;
-                if (!code.u32(index) || index >= imports.size() + function_types.size()) {
-                    fail("call references invalid function");
-                    return std::nullopt;
+                if (opcode == 0x10) {
+                    if (!code.u32(index) || index >= imports.size() + function_types.size()) {
+                        fail("call references invalid function");
+                        return std::nullopt;
+                    }
+                } else {
+                    uint32_t type_index = 0, table_index = 0;
+                    if (!code.u32(type_index) || type_index >= types.size() ||
+                        !code.u32(table_index) || table_index != 0 || !has_table) {
+                        fail("invalid call_indirect");
+                        return std::nullopt;
+                    }
+                    if (!pop(ValueType::I32, a)) return std::nullopt;
+                    const size_t slot = a.as_i32();
+                    if (slot >= table.size() || !table[slot]) {
+                        fail("call_indirect to an empty or out-of-range table slot");
+                        return std::nullopt;
+                    }
+                    index = *table[slot];
+                    const auto& actual = types[index < imports.size()
+                        ? imports[index].type_index : function_types[index - imports.size()]];
+                    if (actual.params != types[type_index].params ||
+                        actual.results != types[type_index].results) {
+                        fail("call_indirect signature mismatch");
+                        return std::nullopt;
+                    }
                 }
                 const auto& called_type = types[index < imports.size()
                     ? imports[index].type_index : function_types[index - imports.size()]];
@@ -342,6 +369,10 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                 }
                 auto results = invoke(index, std::move(args), depth + 1, fuel, deadline);
                 if (!results) return std::nullopt;
+                if (index < imports.size() && std::chrono::steady_clock::now() > deadline) {
+                    fail("WebAssembly execution budget exceeded");
+                    return std::nullopt;
+                }
                 if (results->size() != called_type.results.size()) {
                     fail("call returned an unexpected number of results");
                     return std::nullopt;
@@ -386,6 +417,23 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                     }
                     locals[immediate] = stack.back();
                     if (opcode == 0x21) stack.pop_back();
+                }
+                break;
+            }
+            case 0x23: case 0x24: {
+                if (!code.u32(immediate) || immediate >= globals.size()) {
+                    fail("global index out of range");
+                    return std::nullopt;
+                }
+                Global& global = globals[immediate];
+                if (opcode == 0x23) {
+                    if (!push(global.value)) return std::nullopt;
+                } else {
+                    if (!global.is_mutable || !pop(global.value.type, a)) {
+                        fail("invalid global assignment");
+                        return std::nullopt;
+                    }
+                    global.value = a;
                 }
                 break;
             }
@@ -715,6 +763,58 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
             case 0xad:
                 if (!pop(ValueType::I32, a) || !push(Value::i64(a.as_i32()))) return std::nullopt;
                 break;
+            case 0xc0: case 0xc1: {
+                if (!pop(ValueType::I32, a)) return std::nullopt;
+                const int32_t value = opcode == 0xc0
+                    ? static_cast<int8_t>(a.as_i32()) : static_cast<int16_t>(a.as_i32());
+                if (!push(Value::i32(static_cast<uint32_t>(value)))) return std::nullopt;
+                break;
+            }
+            case 0xc2: case 0xc3: case 0xc4: {
+                if (!pop(ValueType::I64, a)) return std::nullopt;
+                const int64_t value = opcode == 0xc2 ? static_cast<int8_t>(a.as_i64())
+                    : opcode == 0xc3 ? static_cast<int16_t>(a.as_i64())
+                                     : static_cast<int32_t>(a.as_i64());
+                if (!push(Value::i64(static_cast<uint64_t>(value)))) return std::nullopt;
+                break;
+            }
+            case 0xfc: {
+                uint32_t operation = 0;
+                uint8_t memory_index = 0;
+                Value destination, source, length;
+                if (!code.u32(operation) || (operation != 10 && operation != 11) ||
+                    !code.byte(memory_index) || memory_index != 0 ||
+                    (operation == 10 && (!code.byte(memory_index) || memory_index != 0)) ||
+                    !has_memory || !pop(ValueType::I32, length) ||
+                    !pop(ValueType::I32, source) || !pop(ValueType::I32, destination)) {
+                    fail("invalid bulk memory operation");
+                    return std::nullopt;
+                }
+                const size_t size = length.as_i32();
+                if (!range(destination.as_i32(), size) ||
+                    (operation == 10 && !range(source.as_i32(), size))) {
+                    fail("out-of-bounds bulk memory operation");
+                    return std::nullopt;
+                }
+                // One unit of fuel per 64 bytes moved.
+                if (size / 64 > fuel) {
+                    fail("WebAssembly execution budget exhausted");
+                    return std::nullopt;
+                }
+                fuel -= size / 64;
+                if (size != 0 && operation == 10) {
+                    std::memmove(memory.data() + destination.as_i32(),
+                                 memory.data() + source.as_i32(), size);
+                } else if (size != 0) {
+                    std::memset(memory.data() + destination.as_i32(),
+                                static_cast<int>(source.as_i32() & 0xff), size);
+                }
+                if (std::chrono::steady_clock::now() > deadline) {
+                    fail("WebAssembly execution budget exceeded");
+                    return std::nullopt;
+                }
+                break;
+            }
             default:
                 {
                     static constexpr char kHex[] = "0123456789abcdef";

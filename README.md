@@ -334,6 +334,10 @@ Targets: `fuzz_wasm`, `fuzz_http_parser`, `fuzz_http_parser_diff`, `fuzz_http2`,
 `fuzz_http_parser_diff` compares `HttpParser` against a strict in-harness RFC 9112 reference parser and aborts on any request one accepts and the other rejects. `fuzz_http3` also feeds decrypted HTTP/3 streams straight into nghttp3 with the production callbacks.
 Seed corpora live in `fuzz/corpus/<target>/` and dictionaries in `fuzz/<target>.dict`; both are picked up automatically by the CI workflows.
 
+`fuzz_wasm_diff` compares the WebAssembly interpreter with Wasmtime on
+generated programs. It is built only when the Wasmtime C API is supplied:
+`-DWASMTIME_DIR=/path/to/wasmtime-<version>-x86_64-linux-c-api`.
+
 ### Performance regression check
 
 ```bash

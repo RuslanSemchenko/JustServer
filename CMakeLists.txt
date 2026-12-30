@@ -522,6 +522,24 @@ if(BUILD_FUZZ)
     target_link_libraries(fuzz_wasm PRIVATE Threads::Threads)
 
     # Differential HTTP/1 fuzzer -- compares HttpParser against a strict reference parser
+    # Differential WebAssembly fuzzer; needs the Wasmtime C API as a reference.
+    set(WASMTIME_DIR "" CACHE PATH "Unpacked wasmtime c-api release (enables fuzz_wasm_diff)")
+    if(WASMTIME_DIR)
+        add_executable(fuzz_wasm_diff
+            fuzz/fuzz_wasm_diff.cpp
+            src/plugins/wasm_interpreter.cpp
+            src/plugins/wasm_decoder.cpp
+            src/plugins/wasm_validator.cpp
+            src/plugins/wasm_exec.cpp
+            src/plugins/wasm_host.cpp
+            src/core/logger.cpp
+        )
+        target_include_directories(fuzz_wasm_diff PRIVATE ${CMAKE_SOURCE_DIR}/include)
+        target_include_directories(fuzz_wasm_diff SYSTEM PRIVATE ${WASMTIME_DIR}/include)
+        target_link_libraries(fuzz_wasm_diff PRIVATE ${WASMTIME_DIR}/lib/libwasmtime.a
+                              Threads::Threads ${CMAKE_DL_LIBS} m)
+    endif()
+
     add_executable(fuzz_http_parser_diff
         fuzz/fuzz_http_parser_diff.cpp
         src/http/http_parser.cpp

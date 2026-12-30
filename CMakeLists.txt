@@ -276,6 +276,7 @@ set(JS_CORE_SOURCES
     # Stage 6: WASM Plugins
     src/plugins/wasm_interpreter.cpp
     src/plugins/wasm_decoder.cpp
+    src/plugins/wasm_validator.cpp
     src/plugins/wasm_exec.cpp
     src/plugins/wasm_host.cpp
     src/plugins/wasm_plugin.cpp
@@ -412,6 +413,10 @@ if(BUILD_TESTS)
     target_link_libraries(justserver_tests PRIVATE justserver_core)
 
     add_test(NAME unit_tests COMMAND justserver_tests)
+
+    # Official WebAssembly core tests; see tests/spec/run_spec_tests.py.
+    add_executable(wasm_spec_runner EXCLUDE_FROM_ALL tests/spec/spec_runner.cpp)
+    target_link_libraries(wasm_spec_runner PRIVATE justserver_core)
 endif()
 
 # ===== Fuzz targets =====
@@ -506,6 +511,7 @@ if(BUILD_FUZZ)
         fuzz/fuzz_wasm.cpp
         src/plugins/wasm_interpreter.cpp
         src/plugins/wasm_decoder.cpp
+        src/plugins/wasm_validator.cpp
         src/plugins/wasm_exec.cpp
         src/plugins/wasm_host.cpp
         src/plugins/wasm_plugin.cpp

@@ -535,8 +535,7 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                 break;
             }
             case 0x3f: {
-                uint32_t memory_index = 0;
-                if (!code.u32(memory_index) || memory_index != 0 || !has_memory) {
+                if (!code.zero() || !has_memory) {
                     fail("memory.size requires memory zero");
                     return std::nullopt;
                 }
@@ -545,9 +544,7 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                 break;
             }
             case 0x40: {
-                uint32_t memory_index = 0;
-                if (!code.u32(memory_index) || memory_index != 0 ||
-                    !pop(ValueType::I32, a) || !has_memory) {
+                if (!code.zero() || !pop(ValueType::I32, a) || !has_memory) {
                     fail("invalid memory.grow");
                     return std::nullopt;
                 }

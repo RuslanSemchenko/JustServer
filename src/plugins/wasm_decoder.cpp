@@ -19,8 +19,8 @@ bool read_value_type(Reader& reader, ValueType& type) {
 }
 
 bool read_limits(Reader& reader, uint32_t& minimum, uint32_t& maximum, bool& has_maximum) {
-    uint32_t flags = 0;
-    if (!reader.u32(flags) || flags > 1 || !reader.u32(minimum)) return false;
+    uint8_t flags = 0;
+    if (!reader.byte(flags) || flags > 1 || !reader.u32(minimum)) return false;
     has_maximum = (flags & 1) != 0;
     maximum = std::numeric_limits<uint32_t>::max();
     return !has_maximum || (reader.u32(maximum) && maximum >= minimum);
@@ -33,8 +33,9 @@ bool skip_instruction_immediate(Reader& reader, uint8_t opcode) {
         case 0x0c: case 0x0d: case 0x10:
         case 0x20: case 0x21: case 0x22:
         case 0x23: case 0x24:
-        case 0x3f: case 0x40:
             return reader.u32(ignored);
+        case 0x3f: case 0x40:
+            return reader.zero();
         case 0x0e: {
             uint32_t count = 0;
             if (!reader.u32(count) || count > MAX_FUNCTIONS) return false;
@@ -77,12 +78,12 @@ bool skip_instruction_immediate(Reader& reader, uint8_t opcode) {
             return true;
         }
         default:
-            // Numeric opcodes 0x45..0x8a carry no immediate either. Everything
+            // Numeric opcodes 0x45..0xbf carry no immediate either. Everything
             // else (reference types, the 0xfc prefix, table opcodes, ...) is
             // unknown here: accepting it would make the scanner resynchronise
             // in the middle of an instruction and produce bogus jump targets,
             // so the module is rejected instead.
-            return opcode >= 0x45 && opcode <= 0x8a;
+            return opcode >= 0x45 && opcode <= 0xbf;
     }
 }
 
@@ -146,7 +147,7 @@ bool find_control_targets(const std::vector<uint8_t>& code,
             matching[start] = at;
             if (alternate[start] != code.size()) matching[alternate[start]] = at;
         } else if (!skip_instruction_immediate(reader, opcode)) {
-            error = "malformed instruction immediate";
+            error = "unsupported or malformed instruction";
             return false;
         }
     }
@@ -174,6 +175,8 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
 
     Reader reader(bytes.subspan(8));
     uint8_t previous_section = 0;
+    std::optional<uint32_t> data_count;
+    uint32_t data_segments = 0;
     while (!reader.empty()) {
         uint8_t section_id = 0;
         uint32_t section_size = 0;
@@ -183,7 +186,15 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
             fail("truncated section header or payload");
             return false;
         }
-        if (section_id == 0) continue;
+        if (section_id == 0) {
+            Reader custom(payload);
+            std::string name;
+            if (!custom.string(name)) {
+                fail("malformed custom section name");
+                return false;
+            }
+            continue;
+        }
         // The data count section (12) sits between element (9) and code (10).
         const uint8_t rank = section_id == 12 ? 19
                              : static_cast<uint8_t>(section_id * 2);
@@ -314,8 +325,11 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                     uint8_t end = 0;
                     int64_t constant = 0;
                     std::span<const uint8_t> raw;
-                    if (!read_value_type(section, global.value.type) ||
-                        !section.byte(mutability) || mutability > 1 ||
+                    if (!read_value_type(section, global.value.type)) {
+                        fail("unsupported global type");
+                        return false;
+                    }
+                    if (!section.byte(mutability) || mutability > 1 ||
                         !section.byte(opcode)) {
                         fail("invalid global");
                         return false;
@@ -360,7 +374,15 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                     uint8_t opcode = 0;
                     uint8_t end = 0;
                     int64_t offset = 0;
-                    if (!section.u32(mode) || mode != 0 || !has_table ||
+                    if (!section.u32(mode)) {
+                        fail("truncated element segment");
+                        return false;
+                    }
+                    if (mode != 0) {
+                        fail("unsupported element segment kind");
+                        return false;
+                    }
+                    if (!has_table ||
                         !section.byte(opcode) || opcode != 0x41 ||
                         !section.s64(offset, 5) || offset < 0 ||
                         !section.byte(end) || end != 0x0b || !section.u32(length) ||
@@ -384,6 +406,7 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                     fail("invalid data count section");
                     return false;
                 }
+                data_count = count;
                 break;
             case 5: {
                 if (!section.u32(count) || count > 1) {
@@ -396,12 +419,12 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                     bool has_maximum = false;
                     if (!read_limits(section, minimum, maximum, has_maximum) ||
                         minimum > memory_max_pages ||
-                        (has_maximum && maximum > memory_max_pages)) {
+                        (has_maximum && maximum > MAX_WASM32_PAGES)) {
                         fail("linear memory exceeds configured limit or has invalid bounds");
                         return false;
                     }
                     has_memory = true;
-                    memory_max_pages = has_maximum ? maximum : memory_max_pages;
+                    if (has_maximum) memory_max_pages = std::min(maximum, memory_max_pages);
                     try {
                         memory.resize(static_cast<size_t>(minimum) * WASM_PAGE_SIZE);
                     } catch (const std::bad_alloc&) {
@@ -479,6 +502,7 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                     fail("invalid data section size");
                     return false;
                 }
+                data_segments = count;
                 for (uint32_t i = 0; i < count; ++i) {
                     uint32_t mode = 0;
                     if (!section.u32(mode) || mode != 0 || !has_memory) {
@@ -511,6 +535,10 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
         }
     }
 
+    if (data_count.has_value() && *data_count != data_segments) {
+        fail("data count and data section disagree");
+        return false;
+    }
     if (bodies.size() != function_types.size()) {
         fail("module is missing function bodies");
         return false;
@@ -525,6 +553,7 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
             return false;
         }
     }
+    if (!validate()) return false;
     initial_memory = memory;
     initial_globals = globals;
     module_loaded = true;

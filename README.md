@@ -144,7 +144,7 @@ The JWT, compression, upstream pool, microcache, tracing and anti-bot options ar
 - **Experimental and disabled by default.** The interpreter is written in-tree and executes untrusted guest code, so treat it as the least mature subsystem here.
 - Built-in sandboxed interpreter for a documented WebAssembly MVP subset; no Wasmtime/Wasmer runtime dependency
 - Multi-value support: functions with several results (up to 1024 per type) and `block`/`loop`/`if` with type-index block types and parameters; stack shapes are checked at every block boundary. Exported hooks must still return at most one value
-- Module bytes are validated strictly: LEB128 width and unused bits checked, bounded section/vector counts, and a rejected module never reaches execution
+- Function bodies are type-checked at load time; module bytes are validated strictly: LEB128 width and unused bits checked, bounded section/vector counts, and a rejected module never reaches execution
 - Exported hooks, in order: `on_request`, `on_auth`, `on_route` (before routing; non-zero ends the request with the plugin's response, and an `on_auth` denial defaults to 403), then `on_response`, and `on_log` after the request (return value ignored)
 - Limits per hook call: 1,000,000 instructions, `wasm_timeout_ms` (default 100), call depth 128, 65536 operand stack values per frame; linear memory up to `wasm_max_memory_mb` (default 64), bounds-checked
 - Every hook call starts from the module's initial memory and globals; use `kv_set` to keep state
@@ -301,6 +301,18 @@ requests/sec summary.
 
 `scripts/soak.sh` records RSS and open file descriptors into a CSV and exits
 non-zero when memory growth crosses the configured threshold.
+
+### WebAssembly specification tests
+
+```bash
+git clone --depth 1 --branch wg-2.0 https://github.com/WebAssembly/spec.git /tmp/wasm-spec
+cmake --build build --target wasm_spec_runner
+python3 tests/spec/run_spec_tests.py /tmp/wasm-spec/test/core build/wasm_spec_runner  # needs wabt
+```
+
+Floating-point arithmetic, most conversions, imported globals/tables/memory and
+reference types are outside the supported subset; tests that need them are
+reported as skipped. Call depth (128) and table size are deliberately limited.
 
 ### Fuzzing
 

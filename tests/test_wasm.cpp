@@ -313,7 +313,7 @@ void run_multi_value_tests() {
         auto module = multi_value_module({{0, 0x0b}}, {0}, types);
         assert(!runtime.load_module_bytes(module.data(), module.size()));
     }
-    // Negative cases trapping at run time.
+    // Ill-typed bodies are rejected by the validator or trap in the executor.
     assert(!multi_value_run({0, 0x41, 1, 0x02, 2, 0x6a, 0x0b, 0x0b}));   // missing param
     assert(!multi_value_run({0, 0x42, 1, 0x41, 1, 0x02, 2, 0x6a, 0x0b, 0x0b})); // param type
     assert(!multi_value_run({0, 0x02, 1, 0x41, 1, 0x0b, 0x1a, 0x0b}));   // too few results
@@ -552,7 +552,7 @@ void run_wasm_tests() {
         js::WasmInterpreter runtime;
         auto module = module_with_function({0xfc, 0x00, 0x41, 0, 0x0b});
         assert(!runtime.load_module_bytes(module.data(), module.size()));
-        assert(runtime.last_error().find("malformed instruction immediate") !=
+        assert(runtime.last_error().find("unsupported or malformed instruction") !=
                std::string::npos);
     }
 

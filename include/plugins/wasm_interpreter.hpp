@@ -28,6 +28,8 @@ public:
     std::string last_error() const override;
 
 private:
+    // The specification test runner passes arguments, which plugins never do.
+    friend struct WasmSpecAccess;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

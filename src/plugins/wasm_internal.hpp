@@ -90,6 +90,28 @@ struct Export {
     uint32_t index = 0;
 };
 
+// Rejects overlong forms, surrogates and code points above U+10FFFF.
+inline bool valid_utf8(std::span<const uint8_t> text) {
+    for (size_t i = 0; i < text.size();) {
+        const uint8_t first = text[i];
+        const size_t length = first < 0x80 ? 1 : (first & 0xe0) == 0xc0 ? 2
+                            : (first & 0xf0) == 0xe0 ? 3 : (first & 0xf8) == 0xf0 ? 4 : 0;
+        if (length == 0 || length > text.size() - i) return false;
+        uint32_t point = length == 1 ? first : first & (0x7fu >> length);
+        for (size_t j = 1; j < length; ++j) {
+            if ((text[i + j] & 0xc0) != 0x80) return false;
+            point = (point << 6) | (text[i + j] & 0x3fu);
+        }
+        static constexpr uint32_t smallest[] = {0, 0x80, 0x800, 0x10000};
+        if (point < smallest[length - 1] || point > 0x10ffff ||
+            (point >= 0xd800 && point <= 0xdfff)) {
+            return false;
+        }
+        i += length;
+    }
+    return true;
+}
+
 class Reader {
 public:
     explicit Reader(std::span<const uint8_t> bytes, size_t position = 0)
@@ -98,6 +120,12 @@ public:
     bool empty() const { return pos_ == bytes_.size(); }
     size_t remaining() const { return bytes_.size() - pos_; }
     size_t position() const { return pos_; }
+
+    // A reserved byte: exactly one zero byte, not a padded integer.
+    bool zero() {
+        uint8_t value = 0;
+        return byte(value) && value == 0;
+    }
 
     bool byte(uint8_t& value) {
         if (pos_ >= bytes_.size()) return false;
@@ -146,7 +174,7 @@ public:
         std::span<const uint8_t> data;
         if (!u32(length) || !bytes(length, data)) return false;
         value.assign(reinterpret_cast<const char*>(data.data()), data.size());
-        return !value.contains('\0');
+        return valid_utf8(data);
     }
 
 private:
@@ -264,6 +292,9 @@ struct WasmInterpreter::Impl {
     }
 
     bool load(std::span<const uint8_t> bytes);
+    // Type-checks every function body; see wasm_validator.cpp.
+    bool validate();
+    class Validator;
 
     static bool supported_host_import(std::string_view name);
 

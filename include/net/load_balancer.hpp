@@ -36,7 +36,7 @@ struct Backend {
 };
 
 // Load balancing algorithms
-enum class LBAlgorithm {
+enum class LBAlgorithm : std::uint8_t {
     ROUND_ROBIN,
     LEAST_CONNECTIONS,
     EWMA,                // Exponentially Weighted Moving Average
@@ -145,7 +145,7 @@ public:
     void check_all();
 
 private:
-    bool probe_backend(Backend& backend);
+    bool probe_backend(Backend& backend) const;
 
     std::vector<Backend*> backends_;
     Config config_;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -10,7 +11,7 @@
 
 namespace js {
 
-enum class HttpMethod {
+enum class HttpMethod : std::uint8_t {
     GET,
     POST,
     PUT,
@@ -53,7 +54,7 @@ struct HttpResponse {
 
 class HttpParser {
 public:
-    enum class State {
+    enum class State : std::uint8_t {
         INCOMPLETE,
         COMPLETE,
         ERROR,
@@ -90,7 +91,7 @@ public:
     static constexpr size_t MAX_TRAILER_SIZE = 8 * 1024;
 
 private:
-    enum class ChunkState {
+    enum class ChunkState : std::uint8_t {
         SIZE,
         DATA,
         DATA_CRLF,

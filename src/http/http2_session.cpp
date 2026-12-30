@@ -53,13 +53,11 @@ Http2Connection::Http2Connection(RequestHandler handler)
     : handler_(std::move(handler)) {}
 
 bool Http2Connection::has_pending_output() const {
-    for (const auto& [id, stream] : streams_) {
-        if (stream.response_queued && !stream.response_done &&
-            (!stream.tunnel || stream.out_offset < stream.out_data.size())) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::any_of(streams_, [](const auto& entry) {
+        const auto& stream = entry.second;
+        return stream.response_queued && !stream.response_done &&
+               (!stream.tunnel || stream.out_offset < stream.out_data.size());
+    });
 }
 
 std::string Http2Connection::process_input(std::span<const char> data) {
@@ -261,10 +259,10 @@ std::string Http2Connection::accept_upgrade(const HttpRequest& request) {
 }
 
 bool Http2Connection::has_polled_tunnels() const {
-    for (const auto& [id, stream] : streams_) {
-        if (stream.tunnel && stream.on_tunnel_poll && !stream.response_done) return true;
-    }
-    return false;
+    return std::ranges::any_of(streams_, [](const auto& entry) {
+        const auto& stream = entry.second;
+        return stream.tunnel && stream.on_tunnel_poll && !stream.response_done;
+    });
 }
 
 std::string Http2Connection::poll_tunnels() {
@@ -639,7 +637,7 @@ std::string Http2Connection::queue_response(H2Stream& stream, const HttpResponse
         stream.response_queued = true;
         stream.out_data.clear();
         stream.out_offset = 0;
-        return build_header_frames(stream.id, encoder_.encode(headers), false);
+        return build_header_frames(stream.id, js::HPACKEncoder::encode(headers), false);
     }
 
     bool has_content_length = false;
@@ -672,7 +670,7 @@ std::string Http2Connection::queue_response(H2Stream& stream, const HttpResponse
     }
 
     const bool headers_end_stream = stream.out_data.empty() && stream.out_trailers.empty();
-    std::string output = build_header_frames(stream.id, encoder_.encode(headers), headers_end_stream);
+    std::string output = build_header_frames(stream.id, js::HPACKEncoder::encode(headers), headers_end_stream);
 
     if (headers_end_stream) {
         stream.response_done = true;
@@ -701,7 +699,7 @@ std::string Http2Connection::flush_stream(H2Stream& stream) {
             if (allowed <= 0) break;
             size_t remaining = stream.out_data.size() - stream.out_offset;
             size_t chunk = std::min({remaining, static_cast<size_t>(allowed),
-                                     static_cast<size_t>(max_frame_size_)});
+                                     static_cast<size_t>(max_frame_size_),});
             output += build_frame(H2FrameType::DATA, 0, stream.id,
                                   std::string_view(stream.out_data.data() + stream.out_offset, chunk));
             stream.out_offset += chunk;
@@ -745,7 +743,7 @@ std::string Http2Connection::flush_stream(H2Stream& stream) {
     }
 
     if (!stream.out_trailers.empty()) {
-        output += build_header_frames(stream.id, encoder_.encode(stream.out_trailers), true);
+        output += build_header_frames(stream.id, js::HPACKEncoder::encode(stream.out_trailers), true);
         stream.out_trailers.clear();
     }
 
@@ -867,7 +865,7 @@ std::string Http2Connection::handle_data(const H2Frame& frame) {
         stream.state = H2StreamState::HALF_CLOSED_REMOTE;
         stream.request_dispatched = true;
         output += queue_response(stream, HttpResponse::make_error(413, "Payload Too Large"));
-        if (streams_.count(frame.stream_id)) {
+        if (streams_.contains(frame.stream_id)) {
             output += build_rst_stream(frame.stream_id, H2Error::NO_ERROR);
             streams_.erase(frame.stream_id);
         }

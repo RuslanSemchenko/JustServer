@@ -11,7 +11,7 @@
 namespace js {
 
 // How a location block is matched against the request path.
-enum class LocationMatch {
+enum class LocationMatch : std::uint8_t {
     EXACT,   // "location = /path"
     PREFIX,  // "location /path" (default)
     REGEX,   // "location ~ <re2>"
@@ -52,7 +52,7 @@ struct CorsConfig {
     int max_age = -1;                        // -1 = not sent, else 0-86400
 };
 
-enum class RewriteFlag {
+enum class RewriteFlag : std::uint8_t {
     NONE,       // Continue with the next rule, stay in the location
     LAST,       // Re-run location matching with the new path
     REDIRECT,   // 302 with the result as Location
@@ -132,7 +132,7 @@ struct LocationConfig {
 };
 
 // Key of a limit_req zone.
-enum class LimitReqKey {
+enum class LimitReqKey : std::uint8_t {
     IP,       // Client address
     HEADER,   // Value of a request header (falls back to the IP)
     JWT_SUB,  // "sub" claim of a Bearer token (falls back to the IP)

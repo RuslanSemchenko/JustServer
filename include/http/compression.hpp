@@ -9,7 +9,7 @@
 namespace js {
 
 // Supported compression algorithms (in preference order)
-enum class CompressionAlgo {
+enum class CompressionAlgo : std::uint8_t {
     NONE,
     ZSTD,     // Facebook's Zstandard - best ratio/speed tradeoff
     BROTLI,   // Google's Brotli - best ratio for web

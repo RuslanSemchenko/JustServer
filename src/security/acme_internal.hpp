@@ -5,6 +5,7 @@
 
 #include "net/http_client.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cctype>
 #include <chrono>
@@ -67,8 +68,9 @@ private:
     }
 
     static void append_utf8(std::string& out, uint32_t cp) {
-        if (cp <= 0x7f) out += static_cast<char>(cp);
-        else if (cp <= 0x7ff) {
+        if (cp <= 0x7f) {
+            out += static_cast<char>(cp);
+        } else if (cp <= 0x7ff) {
             out += static_cast<char>(0xc0 | (cp >> 6));
             out += static_cast<char>(0x80 | (cp & 0x3f));
         } else if (cp <= 0xffff) {
@@ -218,8 +220,9 @@ private:
         if (ch == '-') ++position_;
         if (position_ >= input_.size() || !std::isdigit(static_cast<unsigned char>(input_[position_])))
             return std::nullopt;
-        if (input_[position_] == '0') ++position_;
-        else {
+        if (input_[position_] == '0') {
+            ++position_;
+        } else {
             while (position_ < input_.size() &&
                    std::isdigit(static_cast<unsigned char>(input_[position_]))) ++position_;
         }
@@ -246,17 +249,14 @@ private:
 // without TLS; a real server configuration always names a remote host.
 inline bool loopback_http_url(std::string_view url) {
     constexpr std::string_view prefixes[] = {"http://127.0.0.1", "http://localhost"};
-    for (std::string_view prefix : prefixes) {
-        if (!url.starts_with(prefix)) continue;
+    return std::ranges::any_of(prefixes, [url](std::string_view prefix) {
+        if (!url.starts_with(prefix)) return false;
         // The authority must end here, otherwise "http://localhost.evil.test"
         // would pass as loopback.
-        auto rest = url.substr(prefix.size());
-        if (rest.empty() || rest.front() == '/' || rest.front() == ':' ||
-            rest.front() == '?' || rest.front() == '#') {
-            return true;
-        }
-    }
-    return false;
+        const auto rest = url.substr(prefix.size());
+        return rest.empty() || rest.front() == '/' || rest.front() == ':' ||
+               rest.front() == '?' || rest.front() == '#';
+    });
 }
 
 inline bool secure_acme_url(std::string_view url) {

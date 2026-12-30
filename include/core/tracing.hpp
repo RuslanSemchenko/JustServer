@@ -51,11 +51,11 @@ public:
 
     // Extract trace context from incoming request headers
     // If no traceparent header, generates a new trace
-    TraceContext extract_or_create(const HttpRequest& req);
+    static TraceContext extract_or_create(const HttpRequest& req);
 
     // Inject trace context into outgoing request/response headers
-    void inject(const TraceContext& ctx, HttpRequest& req);
-    void inject(const TraceContext& ctx, HttpResponse& resp);
+    static void inject(const TraceContext& ctx, HttpRequest& req);
+    static void inject(const TraceContext& ctx, HttpResponse& resp);
 
     // Create a span for a request
     struct Span {
@@ -76,10 +76,10 @@ public:
     };
 
     // Start a new span
-    Span start_span(const std::string& operation, const TraceContext& parent);
+    static Span start_span(const std::string& operation, const TraceContext& parent);
 
     // Finish a span (records it)
-    void finish_span(Span& span);
+    static void finish_span(Span& span);
 
     // Get trace header name
     static constexpr std::string_view TRACEPARENT_HEADER = "traceparent";

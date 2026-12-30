@@ -123,7 +123,7 @@ private:
 class HPACKEncoder {
 public:
     // Encode headers into HPACK format
-    std::string encode(const std::vector<std::pair<std::string, std::string>>& headers);
+    static std::string encode(const std::vector<std::pair<std::string, std::string>>& headers);
 
 private:
     static void encode_integer(std::string& out, uint64_t value, uint8_t prefix_bits, uint8_t pattern);
@@ -131,7 +131,7 @@ private:
 };
 
 // HTTP/2 Stream State Machine
-enum class H2StreamState {
+enum class H2StreamState : std::uint8_t {
     IDLE,
     RESERVED_LOCAL,
     RESERVED_REMOTE,

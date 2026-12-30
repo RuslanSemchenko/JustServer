@@ -32,7 +32,7 @@ struct CtxState {
     }
 };
 
-void free_ctx_state(void*, void* ptr, CRYPTO_EX_DATA*, int, long, void*) {
+void free_ctx_state(void* /*unused*/, void* ptr, CRYPTO_EX_DATA* /*unused*/, int /*unused*/, long /*unused*/, void* /*unused*/) {
     std::unique_ptr<CtxState> owned(static_cast<CtxState*>(ptr));
 }
 
@@ -141,7 +141,7 @@ bool TLSContext::server_name_matches(const std::string& pattern, const std::stri
         if (n.compare(n.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
         // Exactly one non-empty label in front of the suffix.
         const std::string label = n.substr(0, n.size() - suffix.size());
-        return !label.empty() && label.find('.') == std::string::npos;
+        return !label.empty() && !label.contains('.');
     }
     return p == n;
 }

@@ -313,7 +313,7 @@ void AdminApi::serve_client(int fd) const {
     std::string request;
     char buf[1024];
     while (request.size() <= MAX_REQUEST_BYTES &&
-           request.find("\r\n\r\n") == std::string::npos) {
+           !request.contains("\r\n\r\n")) {
         const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
         if (n <= 0) return;
         request.append(buf, static_cast<size_t>(n));

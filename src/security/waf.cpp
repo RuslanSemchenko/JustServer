@@ -77,10 +77,11 @@ std::string PayloadNormalizer::decode_html_entities(std::string_view input) {
                     bool valid = true;
                     for (char c : hex_str) {
                         val <<= 4;
-                        if (c >= '0' && c <= '9') val |= static_cast<unsigned long>(c - '0');
-                        else if (c >= 'a' && c <= 'f') val |= static_cast<unsigned long>(10 + c - 'a');
-                        else if (c >= 'A' && c <= 'F') val |= static_cast<unsigned long>(10 + c - 'A');
-                        else { valid = false; break; }
+                        if (c >= '0' && c <= '9') {
+                            val |= static_cast<unsigned long>(c - '0');
+                        } else if (c >= 'a' && c <= 'f') { val |= static_cast<unsigned long>(10 + c - 'a');
+                        } else if (c >= 'A' && c <= 'F') { val |= static_cast<unsigned long>(10 + c - 'A');
+                        } else { valid = false; break; }
                     }
                     if (valid && val < 128) {
                         result += static_cast<char>(val);
@@ -97,8 +98,9 @@ std::string PayloadNormalizer::decode_html_entities(std::string_view input) {
                     unsigned long val = 0;
                     bool valid = true;
                     for (char c : num_str) {
-                        if (c >= '0' && c <= '9') val = val * 10 + static_cast<unsigned long>(c - '0');
-                        else { valid = false; break; }
+                        if (c >= '0' && c <= '9') {
+                            val = val * 10 + static_cast<unsigned long>(c - '0');
+                        } else { valid = false; break; }
                     }
                     if (valid && val < 128) {
                         result += static_cast<char>(val);
@@ -257,7 +259,7 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
         v.reason = "Multi-byte encoding bypass detected";
         v.status_code = 403;
         v.score = BLOCK_THRESHOLD;
-        v.tags.push_back("unicode-bypass");
+        v.tags.emplace_back("unicode-bypass");
         LOG_WARN("WAF blocked: " + v.reason + " (URI: " + req.uri + ")");
         return v;
     }
@@ -267,7 +269,7 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
         v.reason = "Overlong UTF-8 encoding detected (attack vector)";
         v.status_code = 403;
         v.score = BLOCK_THRESHOLD;
-        v.tags.push_back("overlong-utf8");
+        v.tags.emplace_back("overlong-utf8");
         LOG_WARN("WAF blocked: " + v.reason + " (URI: " + req.uri + ")");
         return v;
     }
@@ -277,7 +279,7 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
         v.reason = "Shift-JIS encoding bypass detected";
         v.status_code = 403;
         v.score = BLOCK_THRESHOLD;
-        v.tags.push_back("shiftjis-bypass");
+        v.tags.emplace_back("shiftjis-bypass");
         LOG_WARN("WAF blocked: " + v.reason + " (URI: " + req.uri + ")");
         return v;
     }
@@ -337,7 +339,7 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
             v.reason = "body exceeds inspection limit";
             v.status_code = 413;
             v.score = BLOCK_THRESHOLD;
-            v.tags.push_back("body-too-large");
+            v.tags.emplace_back("body-too-large");
             LOG_WARN("WAF blocked request: " + v.reason);
             return v;
         }
@@ -350,7 +352,7 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
             v.reason = "Multi-byte encoding bypass in request body";
             v.status_code = 403;
             v.score = BLOCK_THRESHOLD;
-            v.tags.push_back("body-unicode-bypass");
+            v.tags.emplace_back("body-unicode-bypass");
             LOG_WARN("WAF blocked: " + v.reason);
             return v;
         }
@@ -385,7 +387,7 @@ int WAF::check_user_agent(std::string_view ua, Verdict& v) const {
     if (re_blocked_ua_ && re2::RE2::PartialMatch(
             re2::StringPiece(ua.data(), ua.size()), *re_blocked_ua_)) {
         v.reason = "Blocked User-Agent detected";
-        v.tags.push_back("blocked-ua");
+        v.tags.emplace_back("blocked-ua");
         return BLOCK_THRESHOLD; // Instant block for known attack tools
     }
     return 0;
@@ -409,21 +411,21 @@ int WAF::check_xss(std::string_view data, Verdict& v) const {
     if (re_xss_event_handlers_ && re2::RE2::PartialMatch(sp, *re_xss_event_handlers_)) {
         score += 5;
         v.reason = "XSS: HTML event handler detected";
-        v.tags.push_back("xss-event-handler");
+        v.tags.emplace_back("xss-event-handler");
     }
 
     // Script URIs: javascript:, data:text/html, vbscript:
     if (re_xss_script_uri_ && re2::RE2::PartialMatch(sp, *re_xss_script_uri_)) {
         score += 5;
         v.reason = "XSS: Dangerous URI scheme detected";
-        v.tags.push_back("xss-script-uri");
+        v.tags.emplace_back("xss-script-uri");
     }
 
     // Dangerous HTML tags (script, svg, iframe, etc.)
     if (re_xss_tags_ && re2::RE2::PartialMatch(sp, *re_xss_tags_)) {
         score += 5;
         if (v.reason.empty()) v.reason = "XSS: Dangerous HTML tag detected";
-        v.tags.push_back("xss-dangerous-tag");
+        v.tags.emplace_back("xss-dangerous-tag");
     }
 
     return score;
@@ -436,25 +438,25 @@ int WAF::check_sqli(std::string_view data, Verdict& v) const {
     if (re_sqli_union_ && re2::RE2::PartialMatch(sp, *re_sqli_union_)) {
         score += 5;
         v.reason = "SQLi: UNION/DDL injection detected";
-        v.tags.push_back("sqli-union");
+        v.tags.emplace_back("sqli-union");
     }
 
     if (re_sqli_boolean_ && re2::RE2::PartialMatch(sp, *re_sqli_boolean_)) {
         score += 3;
         if (v.reason.empty()) v.reason = "SQLi: Boolean injection detected";
-        v.tags.push_back("sqli-boolean");
+        v.tags.emplace_back("sqli-boolean");
     }
 
     if (re_sqli_stacked_ && re2::RE2::PartialMatch(sp, *re_sqli_stacked_)) {
         score += 4;
         if (v.reason.empty()) v.reason = "SQLi: Stacked query detected";
-        v.tags.push_back("sqli-stacked");
+        v.tags.emplace_back("sqli-stacked");
     }
 
     if (re_sqli_sysinfo_ && re2::RE2::PartialMatch(sp, *re_sqli_sysinfo_)) {
         score += 5;
         if (v.reason.empty()) v.reason = "SQLi: System table access detected";
-        v.tags.push_back("sqli-sysinfo");
+        v.tags.emplace_back("sqli-sysinfo");
     }
 
     return score;
@@ -467,13 +469,13 @@ int WAF::check_rce(std::string_view data, Verdict& v) const {
     if (re_rce_functions_ && re2::RE2::PartialMatch(sp, *re_rce_functions_)) {
         score += 5;
         v.reason = "RCE: Dangerous function call detected";
-        v.tags.push_back("rce-function");
+        v.tags.emplace_back("rce-function");
     }
 
     if (re_rce_commands_ && re2::RE2::PartialMatch(sp, *re_rce_commands_)) {
         score += 5;
         if (v.reason.empty()) v.reason = "RCE: OS command/file access detected";
-        v.tags.push_back("rce-command");
+        v.tags.emplace_back("rce-command");
     }
 
     return score;
@@ -483,7 +485,7 @@ int WAF::check_path_traversal(std::string_view data, Verdict& v) const {
     auto sp = re2::StringPiece(data.data(), data.size());
     if (re_path_traversal_ && re2::RE2::PartialMatch(sp, *re_path_traversal_)) {
         v.reason = "Path traversal detected";
-        v.tags.push_back("path-traversal");
+        v.tags.emplace_back("path-traversal");
         return 5;
     }
     return 0;
@@ -493,38 +495,38 @@ int WAF::check_protocol_attack(std::string_view data, Verdict& v) const {
     auto sp = re2::StringPiece(data.data(), data.size());
     if (re_protocol_attack_ && re2::RE2::PartialMatch(sp, *re_protocol_attack_)) {
         v.reason = "Protocol attack (CRLF injection) detected";
-        v.tags.push_back("crlf-injection");
+        v.tags.emplace_back("crlf-injection");
         return 5;
     }
     return 0;
 }
 
-int WAF::check_headers(const HttpRequest& req, Verdict& v) const {
+int WAF::check_headers(const HttpRequest& req, Verdict& v) {
     int score = 0;
     for (const auto& [name, value] : req.headers) {
         if (value.size() > 8192) {
             score += 3;
             v.reason = "Oversized header value";
-            v.tags.push_back("oversized-header");
+            v.tags.emplace_back("oversized-header");
         }
 
         // CRLF injection in headers
-        if (value.find("\r\n") != std::string::npos) {
+        if (value.contains("\r\n")) {
             score += 5;
             v.reason = "CRLF injection in header";
-            v.tags.push_back("crlf-header");
+            v.tags.emplace_back("crlf-header");
         }
-        if (value.find('\0') != std::string::npos) {
+        if (value.contains('\0')) {
             score += 5;
             v.reason = "Null byte in header";
-            v.tags.push_back("null-header");
+            v.tags.emplace_back("null-header");
         }
 
         // Multi-byte encoding attacks in headers
         if (Unicode::detect_multibyte_bypass(value)) {
             score += 5;
             v.reason = "Multi-byte encoding bypass in header";
-            v.tags.push_back("header-unicode-bypass");
+            v.tags.emplace_back("header-unicode-bypass");
         }
 
         if (score >= BLOCK_THRESHOLD) break;

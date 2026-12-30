@@ -283,7 +283,8 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                 break;
             case 4: {
                 uint8_t element_type = 0;
-                uint32_t minimum = 0, maximum = 0;
+                uint32_t minimum = 0;
+                uint32_t maximum = 0;
                 bool has_maximum = false;
                 if (!section.u32(count) || count > 1) {
                     fail("at most one table is supported");
@@ -308,7 +309,9 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                 }
                 for (uint32_t i = 0; i < count; ++i) {
                     Global global;
-                    uint8_t mutability = 0, opcode = 0, end = 0;
+                    uint8_t mutability = 0;
+                    uint8_t opcode = 0;
+                    uint8_t end = 0;
                     int64_t constant = 0;
                     std::span<const uint8_t> raw;
                     if (!read_value_type(section, global.value.type) ||
@@ -352,8 +355,10 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                     return false;
                 }
                 for (uint32_t i = 0; i < count; ++i) {
-                    uint32_t mode = 0, length = 0;
-                    uint8_t opcode = 0, end = 0;
+                    uint32_t mode = 0;
+                    uint32_t length = 0;
+                    uint8_t opcode = 0;
+                    uint8_t end = 0;
                     int64_t offset = 0;
                     if (!section.u32(mode) || mode != 0 || !has_table ||
                         !section.byte(opcode) || opcode != 0x41 ||
@@ -386,7 +391,8 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                     return false;
                 }
                 if (count == 1) {
-                    uint32_t minimum = 0, maximum = 0;
+                    uint32_t minimum = 0;
+                    uint32_t maximum = 0;
                     bool has_maximum = false;
                     if (!read_limits(section, minimum, maximum, has_maximum) ||
                         minimum > memory_max_pages ||

@@ -72,6 +72,10 @@ FormatStyle: none
 
 # Mirrors the naming rules documented in AGENTS.md.
 CheckOptions:
+  # HTTP/2 error codes (32 bit) and setting identifiers (16 bit) keep their
+  # wire width: a narrower type would truncate unknown values from a peer.
+  - key: performance-enum-size.EnumIgnoreList
+    value: 'H2Error;H2Setting'
   - key: readability-identifier-naming.FunctionCase
     value: lower_case
   - key: readability-identifier-naming.VariableCase
@@ -88,3 +92,26 @@ CheckOptions:
     value: _
   - key: readability-identifier-naming.NamespaceCase
     value: lower_case
+  # Constants are written UPPER_CASE or kCamelCase throughout the tree.
+  - key: readability-identifier-naming.ConstexprVariableCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.ConstexprVariableIgnoredRegexp
+    value: '^(k[A-Z][A-Za-z0-9]*|[a-z][a-z0-9_]*)_?$'
+  - key: readability-identifier-naming.GlobalConstantCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.GlobalConstantIgnoredRegexp
+    value: '^(k[A-Z][A-Za-z0-9]*|[a-z][a-z0-9_]*)_?$'
+  - key: readability-identifier-naming.ClassConstantCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.ClassConstantIgnoredRegexp
+    value: '^(k[A-Z][A-Za-z0-9]*|[a-z][a-z0-9_]*)_?$'
+  - key: readability-identifier-naming.StaticConstantCase
+    value: UPPER_CASE
+  - key: readability-identifier-naming.StaticConstantIgnoredRegexp
+    value: '^(k[A-Z][A-Za-z0-9]*|[a-z][a-z0-9_]*)_?$'
+  # Forward declarations of C library types keep the library's names, and two
+  # namespaces of protocol constants are named like enums.
+  - key: readability-identifier-naming.StructIgnoredRegexp
+    value: '^(io_uring|io_uring_cqe|ngtcp2_crypto_conn_ref)$'
+  - key: readability-identifier-naming.NamespaceIgnoredRegexp
+    value: '^(H2Flags|WsClose)$'

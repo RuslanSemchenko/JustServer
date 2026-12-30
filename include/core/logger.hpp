@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -12,7 +13,7 @@
 
 namespace js {
 
-enum class LogLevel : int {
+enum class LogLevel : std::uint8_t {
     DEBUG = 0,
     INFO = 1,
     WARN = 2,
@@ -41,9 +42,9 @@ private:
 
 inline std::string safe_strerror(int err) {
     char buf[256]{};
-    auto res = ::strerror_r(err, buf, sizeof(buf));
+    auto *res = ::strerror_r(err, buf, sizeof(buf));
     if constexpr (std::is_same_v<decltype(res), int>) {
-        return (res == 0) ? std::string(buf) : ("errno " + std::to_string(err));
+        return (res == nullptr) ? std::string(buf) : ("errno " + std::to_string(err));
     } else {
         return (res != nullptr) ? std::string(res) : ("errno " + std::to_string(err));
     }

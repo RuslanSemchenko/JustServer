@@ -361,7 +361,7 @@ HttpResponse GrpcHandler::handle_health_check(const HttpRequest& req,
 }
 
 HttpResponse GrpcHandler::make_ok_response(const HttpRequest& req,
-                                           const std::string& response_data) const {
+                                           const std::string& response_data) {
     HttpResponse resp;
     resp.status_code = 200;
     resp.status_text = "OK";
@@ -391,7 +391,7 @@ HttpResponse GrpcHandler::make_ok_response(const HttpRequest& req,
     return resp;
 }
 
-HttpResponse GrpcHandler::make_grpc_error(GrpcStatus status, std::string_view message) const {
+HttpResponse GrpcHandler::make_grpc_error(GrpcStatus status, std::string_view message) {
     HttpResponse resp;
     resp.status_code = 200; // gRPC always uses HTTP 200, errors in trailers
     resp.status_text = "OK";

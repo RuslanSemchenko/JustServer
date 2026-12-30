@@ -4,6 +4,7 @@
 #include <brotli/encode.h>
 #include <brotli/decode.h>
 #include <zstd.h>
+#define ZLIB_CONST  // z_stream::next_in points to const input
 #include <zlib.h>
 
 #include <algorithm>
@@ -94,13 +95,13 @@ CompressionAlgo Compressor::negotiate(std::string_view accept_encoding, uint8_t 
 
         if (q <= 0.0f) continue;
 
-        if (name == "zstd" && (allowed_mask & ALLOW_ZSTD) != 0)
+        if (name == "zstd" && (allowed_mask & ALLOW_ZSTD) != 0) {
             supported.push_back({CompressionAlgo::ZSTD, q});
-        else if (name == "br" && (allowed_mask & ALLOW_BROTLI) != 0)
+        } else if (name == "br" && (allowed_mask & ALLOW_BROTLI) != 0) {
             supported.push_back({CompressionAlgo::BROTLI, q});
-        else if ((name == "gzip" || name == "x-gzip") && (allowed_mask & ALLOW_GZIP) != 0)
+        } else if ((name == "gzip" || name == "x-gzip") && (allowed_mask & ALLOW_GZIP) != 0) {
             supported.push_back({CompressionAlgo::GZIP, q});
-        else if (name == "*") {
+        } else if (name == "*") {
             // Wildcard: any encoding is acceptable, offer all of ours at this quality
             if ((allowed_mask & ALLOW_ZSTD) != 0)
                 supported.push_back({CompressionAlgo::ZSTD, q});
@@ -284,7 +285,7 @@ std::string Compressor::gzip_compress(std::string_view input, int level) {
     std::string output;
     output.resize(deflateBound(&zs, static_cast<uLong>(input.size())) + 32);
 
-    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data()));
+    zs.next_in = reinterpret_cast<const Bytef*>(input.data());
     zs.next_out = reinterpret_cast<Bytef*>(output.data());
 
     // zlib counters are 32-bit: feed huge inputs in slices
@@ -332,7 +333,7 @@ std::optional<std::string> Compressor::gzip_decompress(std::string_view input, s
     while (true) {
         if (zs.avail_in == 0 && consumed < input.size()) {
             uInt in_chunk = static_cast<uInt>(std::min<size_t>(input.size() - consumed, UINT_MAX));
-            zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data() + consumed));
+            zs.next_in = reinterpret_cast<const Bytef*>(input.data() + consumed);
             zs.avail_in = in_chunk;
             consumed += in_chunk;
         }
@@ -486,7 +487,7 @@ std::string StreamingCompressor::feed(std::string_view input) {
             size_t offset = 0;
             while (offset < input.size()) {
                 uInt in_chunk = static_cast<uInt>(std::min<size_t>(input.size() - offset, UINT_MAX));
-                zs->next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data() + offset));
+                zs->next_in = reinterpret_cast<const Bytef*>(input.data() + offset);
                 zs->avail_in = in_chunk;
                 do {
                     uint8_t buf[8192];

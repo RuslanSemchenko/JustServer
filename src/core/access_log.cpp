@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 
@@ -26,7 +27,7 @@ std::string_view or_dash(std::string_view value) {
 
 std::string format_double_ms(double value) {
     if (!(value >= 0.0)) value = 0.0;   // Also catches NaN
-    if (value > 1e12) value = 1e12;
+    value = std::min(value, 1e12);
     char buf[32]{};
     int written = std::snprintf(buf, sizeof(buf), "%.3f", value);
     if (written <= 0) return "0.000";

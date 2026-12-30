@@ -1,6 +1,7 @@
 #pragma once
 
 #include "http/http_parser.hpp"
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -12,7 +13,7 @@
 namespace js {
 
 // gRPC status codes (subset from grpc/status.h)
-enum class GrpcStatus : int {
+enum class GrpcStatus : std::uint8_t {
     OK                  = 0,
     CANCELLED           = 1,
     UNKNOWN             = 2,
@@ -43,7 +44,7 @@ struct GrpcMessage {
 using GrpcMethodHandler = std::function<std::pair<GrpcStatus, std::string>(std::string_view request_data)>;
 
 // Serving status of the standard health service (grpc.health.v1.HealthCheckResponse.ServingStatus)
-enum class GrpcServingStatus : int {
+enum class GrpcServingStatus : std::uint8_t {
     UNKNOWN         = 0,
     SERVING         = 1,
     NOT_SERVING     = 2,
@@ -109,8 +110,8 @@ private:
 
     // Built-in reflection/health handlers
     HttpResponse handle_health_check(const HttpRequest& req, std::string_view request_data) const;
-    HttpResponse make_grpc_error(GrpcStatus status, std::string_view message) const;
-    HttpResponse make_ok_response(const HttpRequest& req, const std::string& response_data) const;
+    static HttpResponse make_grpc_error(GrpcStatus status, std::string_view message);
+    static HttpResponse make_ok_response(const HttpRequest& req, const std::string& response_data);
 };
 
 } // namespace js

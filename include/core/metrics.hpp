@@ -76,7 +76,7 @@ private:
     // Latency histogram buckets (ms): 1, 5, 10, 25, 50, 100, 250, 500, 1000, +Inf
     static constexpr size_t LATENCY_BUCKETS = 10;
     static constexpr std::array<double, LATENCY_BUCKETS> bucket_bounds_ = {
-        1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 1e18
+        1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 1e18,
     };
     std::array<std::atomic<uint64_t>, LATENCY_BUCKETS> latency_buckets_{};
     std::atomic<uint64_t> latency_count_{0};

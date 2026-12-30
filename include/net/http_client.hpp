@@ -11,7 +11,7 @@
 #include <vector>
 
 // Forward declaration (avoids pulling OpenSSL headers into every user)
-typedef struct ssl_ctx_st SSL_CTX;
+using SSL_CTX = struct ssl_ctx_st;
 
 namespace js {
 

@@ -1,5 +1,6 @@
 #include "http/file_handler.hpp"
 #include "core/logger.hpp"
+#include <system_error>
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -113,7 +114,7 @@ bool accepts_encoding(std::string_view header, std::string_view coding) {
 
 int FileHandler::open_beneath(int root_fd, std::string_view rel_path, int flags) {
     if (rel_path.empty() || rel_path.front() == '/' ||
-        rel_path.find('\0') != std::string_view::npos) {
+        rel_path.contains('\0')) {
         errno = EINVAL;
         return -1;
     }
@@ -184,7 +185,7 @@ std::optional<FileHandler::OpenedFile> FileHandler::open_file(
     const auto& root = effective_root(ctx);
     ScopedFd root_fd(open(root.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
     if (root_fd.fd < 0) {
-        LOG_ERROR("Cannot open document root " + root.string() + ": " + std::strerror(errno));
+        LOG_ERROR("Cannot open document root " + root.string() + ": " + std::system_category().message(errno));
         status = 500;
         return std::nullopt;
     }
@@ -226,8 +227,9 @@ std::optional<FileHandler::OpenedFile> FileHandler::open_file(
             status = 403;
             return std::nullopt;
         }
-        if (rel == ".") rel = index;
-        else {
+        if (rel == ".") {
+            rel = index;
+        } else {
             if (rel.back() != '/') rel.push_back('/');
             rel += index;
         }
@@ -253,7 +255,7 @@ std::optional<FileHandler::OpenedFile> FileHandler::open_file(
 
     if (precompressed_static_ && !accept_encoding.empty()) {
         static constexpr std::pair<std::string_view, std::string_view> kVariants[] = {
-            {"br", ".br"}, {"gzip", ".gz"}};
+            {"br", ".br"}, {"gzip", ".gz"},};
         for (const auto& [coding, suffix] : kVariants) {
             if (!accepts_encoding(accept_encoding, coding)) continue;
             ScopedFd variant(open_beneath(root_fd.fd, rel + std::string(suffix), kOpenFlags));

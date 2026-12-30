@@ -37,7 +37,7 @@ std::optional<JwtValidator::JwtParts> JwtValidator::split_token(std::string_view
     return JwtParts{
         token.substr(0, dot1),
         token.substr(dot1 + 1, dot2 - dot1 - 1),
-        token.substr(dot2 + 1)
+        token.substr(dot2 + 1),
     };
 }
 

@@ -107,7 +107,7 @@ private:
     // How often allow() runs the internal cleanup pass
     static constexpr std::chrono::seconds CLEANUP_INTERVAL{5};
 
-    void refill(Bucket& bucket) const;
+    static void refill(Bucket& bucket);
     // Both require mutex_ to be held by the caller
     void cleanup_locked();
     void enforce_capacity_locked();
@@ -184,7 +184,7 @@ public:
                           const std::string& client_ip);
 
     // Generate the challenge HTML page
-    HttpResponse generate_challenge_page(const Challenge& challenge) const;
+    static HttpResponse generate_challenge_page(const Challenge& challenge);
 
     // Number of challenges still pending (bounded by Config::max_active_challenges)
     size_t active_count() const;

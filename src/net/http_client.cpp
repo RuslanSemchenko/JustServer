@@ -2,6 +2,7 @@
 
 #include "core/logger.hpp"
 
+#include <algorithm>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
@@ -25,7 +26,7 @@ namespace {
 bool is_token_char(unsigned char c) {
     if (std::isalnum(c)) return true;
     constexpr std::string_view punctuation = "!#$%&'*+-.^_`|~";
-    return punctuation.find(static_cast<char>(c)) != std::string_view::npos;
+    return punctuation.contains(static_cast<char>(c));
 }
 
 std::string lower(std::string_view value) {
@@ -47,10 +48,9 @@ std::string_view trim_ows(std::string_view value) {
 }
 
 bool has_ctl(std::string_view value, bool allow_tab = false) {
-    for (unsigned char ch : value) {
-        if ((ch < 0x20 && !(allow_tab && ch == '\t')) || ch == 0x7f) return true;
-    }
-    return false;
+    return std::ranges::any_of(value, [allow_tab](unsigned char ch) {
+        return (ch < 0x20 && (!allow_tab || ch != '\t')) || ch == 0x7f;
+    });
 }
 
 std::optional<uint16_t> parse_port(std::string_view value) {
@@ -119,11 +119,10 @@ bool wait_fd(int fd, short events, std::chrono::milliseconds timeout,
         struct pollfd descriptor{fd, events, 0};
         int result = poll(&descriptor, 1, ms);
         if (result > 0) {
-            if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                if (!(descriptor.revents & events)) {
-                    error = "socket closed while waiting for I/O";
-                    return false;
-                }
+            if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL) &&
+                !(descriptor.revents & events)) {
+                error = "socket closed while waiting for I/O";
+                return false;
             }
             if (descriptor.revents & events) return true;
             continue;
@@ -158,10 +157,11 @@ bool parse_chunked(std::string_view encoded, std::string& body, size_t max_size,
         uint64_t chunk_size = 0;
         for (char ch : size_token) {
             unsigned digit;
-            if (ch >= '0' && ch <= '9') digit = static_cast<unsigned>(ch - '0');
-            else if (ch >= 'a' && ch <= 'f') digit = static_cast<unsigned>(ch - 'a' + 10);
-            else if (ch >= 'A' && ch <= 'F') digit = static_cast<unsigned>(ch - 'A' + 10);
-            else {
+            if (ch >= '0' && ch <= '9') {
+                digit = static_cast<unsigned>(ch - '0');
+            } else if (ch >= 'a' && ch <= 'f') { digit = static_cast<unsigned>(ch - 'a' + 10);
+            } else if (ch >= 'A' && ch <= 'F') { digit = static_cast<unsigned>(ch - 'A' + 10);
+            } else {
                 error = "invalid hexadecimal chunk size";
                 return false;
             }
@@ -346,11 +346,9 @@ std::vector<std::string> HttpClientResponse::header_values(std::string_view name
 
 bool HttpClientResponse::has_header(std::string_view name) const {
     auto wanted = lower(name);
-    for (const auto& [key, value] : headers) {
-        (void)value;
-        if (lower(key) == wanted) return true;
-    }
-    return false;
+    return std::ranges::any_of(headers, [&](const auto& header) {
+        return lower(header.first) == wanted;
+    });
 }
 
 HttpClient::HttpClient(HttpClientOptions options) : options_(std::move(options)) {
@@ -363,7 +361,7 @@ HttpClient::~HttpClient() {
 }
 
 std::optional<ParsedUrl> HttpClient::parse_url(std::string_view url) {
-    if (url.empty() || has_ctl(url) || url.find(' ') != std::string_view::npos) {
+    if (url.empty() || has_ctl(url) || url.contains(' ')) {
         return std::nullopt;
     }
     size_t scheme_end = url.find("://");
@@ -374,8 +372,8 @@ std::optional<ParsedUrl> HttpClient::parse_url(std::string_view url) {
     auto remainder = url.substr(scheme_end + 3);
     auto authority_end = remainder.find_first_of("/?#");
     auto authority = remainder.substr(0, authority_end);
-    if (authority.empty() || authority.find('@') != std::string_view::npos ||
-        authority.find('\\') != std::string_view::npos) {
+    if (authority.empty() || authority.contains('@') ||
+        authority.contains('\\')) {
         return std::nullopt;
     }
     auto suffix = authority_end == std::string_view::npos
@@ -416,7 +414,7 @@ std::optional<ParsedUrl> HttpClient::parse_url(std::string_view url) {
         }
         if (result.host.empty()) return std::nullopt;
         for (unsigned char ch : result.host) {
-            if (!(std::isalnum(ch) || ch == '.' || ch == '-')) return std::nullopt;
+            if (!std::isalnum(ch) && ch != '.' && ch != '-') return std::nullopt;
         }
     }
     result.port = result.scheme == "https" ? 443 : 80;

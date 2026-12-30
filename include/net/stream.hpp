@@ -26,7 +26,7 @@ public:
 
     // Write entire buffer (loop internally). Returns true on success.
     virtual bool write_all(const void* buf, size_t len) {
-        auto* p = static_cast<const uint8_t*>(buf);
+        const auto* p = static_cast<const uint8_t*>(buf);
         size_t sent = 0;
         while (sent < len) {
             auto n = write(p + sent, len - sent);

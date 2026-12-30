@@ -14,7 +14,7 @@ DDoSGuard::DDoSGuard(Config config)
     : config_(config)
     , max_per_ip_(config.max_connections_per_ip) {}
 
-void DDoSGuard::refill_tokens(IpEntry& entry) const {
+void DDoSGuard::refill_tokens(IpEntry& entry) {
     auto now = std::chrono::steady_clock::now();
     auto elapsed = std::chrono::duration<double>(now - entry.last_refill).count();
     entry.tokens = std::min(entry.burst, entry.tokens + elapsed * entry.rate);

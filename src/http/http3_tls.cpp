@@ -85,7 +85,7 @@ gnutls_certificate_credentials_t load_quic_credentials(const std::string& cert_p
             return nullptr;
         }
         gnutls_datum_t datum{reinterpret_cast<unsigned char*>(response.data()),
-                             static_cast<unsigned>(response.size())};
+                             static_cast<unsigned>(response.size()),};
         rv = gnutls_certificate_set_ocsp_status_request_mem(credentials, &datum, index,
                                                             GNUTLS_X509_FMT_DER);
         if (rv < 0) {
@@ -182,7 +182,8 @@ int Http3Connection::initialize(const QuicConnectionId& original_dcid,
         return -1;
     }
 
-    const gnutls_datum_t alpn{reinterpret_cast<unsigned char*>(const_cast<char*>("h3")), 2};
+    static unsigned char alpn_h3[] = {'h', '3'};
+    const gnutls_datum_t alpn{alpn_h3, sizeof(alpn_h3)};
     if (gnutls_alpn_set_protocols(tls_session_, &alpn, 1,
                                   GNUTLS_ALPN_SERVER_PRECEDENCE) != GNUTLS_E_SUCCESS ||
         ngtcp2_crypto_gnutls_configure_server_session(tls_session_) != 0) {
@@ -293,7 +294,7 @@ int Http3Connection::on_client_hello(gnutls_session_t session) {
     const size_t len = strnlen(name.data(), name.size());
     if (len == 0 || len > 255) return 0;
 
-    auto selected = self->tls_credentials_->select(std::string(name.data(), len));
+    auto *selected = self->tls_credentials_->select(std::string(name.data(), len));
     if (selected == self->tls_credentials_->default_credentials) return 0;
     return gnutls_credentials_set(session, GNUTLS_CRD_CERTIFICATE, selected);
 }

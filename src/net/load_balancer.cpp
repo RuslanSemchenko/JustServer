@@ -280,7 +280,7 @@ void HealthChecker::check_all() {
     }
 }
 
-bool HealthChecker::probe_backend(Backend& backend) {
+bool HealthChecker::probe_backend(Backend& backend) const {
     // TCP connect probe with timeout
     int sockfd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (sockfd < 0) return false;

@@ -9,6 +9,7 @@
 #include <ngtcp2/ngtcp2.h>
 
 #include <sys/socket.h>
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 
@@ -35,7 +36,7 @@ inline bool copy_socket_address(sockaddr_storage& destination, socklen_t& destin
 [[maybe_unused]] inline QuicConnectionId from_ngtcp2_cid(const ngtcp2_cid* cid) {
     QuicConnectionId result;
     result.len = cid->datalen;
-    if (result.len > result.data.size()) result.len = result.data.size();
+    result.len = std::min(result.len, result.data.size());
     std::memcpy(result.data.data(), cid->data, result.len);
     return result;
 }

@@ -28,7 +28,8 @@ bool successful_status(const HttpClientResponse& response) {
 std::string acme_error(const HttpClientResponse& response) {
     auto parsed = JsonParser(response.body).parse();
     if (parsed) {
-        std::string type, detail;
+        std::string type;
+        std::string detail;
         if (const auto* value = parsed->get("type")) type = value->string();
         if (const auto* value = parsed->get("detail")) detail = value->string();
         if (!type.empty() || !detail.empty()) return type + ": " + detail;
@@ -171,7 +172,7 @@ bool AcmeClient::register_account() {
     if (!config_.email.empty()) {
         payload += ",\"contact\":[" + json_string("mailto:" + config_.email) + "]";
     }
-    payload += "}";
+    payload += '}';
     auto response = signed_post(new_account_url_, payload);
     if (!response || (response->status != 200 && response->status != 201)) {
         LOG_ERROR("ACME: account registration failed: " +
@@ -205,7 +206,7 @@ bool AcmeClient::create_order(const std::string& domain) {
 
     std::string payload = "{\"identifiers\":[";
     for (size_t i = 0; i < config_.domains.size(); ++i) {
-        if (i) payload += ",";
+        if (i) payload += ',';
         payload += "{\"type\":\"dns\",\"value\":" + json_string(config_.domains[i]) + "}";
     }
     payload += "]}";
@@ -294,7 +295,7 @@ bool AcmeClient::create_order(const std::string& domain) {
             }
             auto challenge_url = absolute_url(*authorization_url, url_value->string());
             if (!challenge_url) return false;
-            if (!solve_http01_challenge(authorization_domain, token, token + "." + thumbprint,
+            if (!solve_http01_challenge(authorization_domain, token, std::string(token).append(".").append(thumbprint),
                                         *challenge_url, *authorization_url)) {
                 return false;
             }

@@ -43,7 +43,7 @@ bool MaxMindDbReader::is_open() const {
 
 std::optional<std::string> MaxMindDbReader::lookup_country(std::string_view ip) const {
     if (!is_open() || ip.empty() || ip.size() >= INET6_ADDRSTRLEN ||
-        ip.find('\0') != std::string_view::npos) {
+        ip.contains('\0')) {
         return std::nullopt;
     }
 

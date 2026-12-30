@@ -88,7 +88,7 @@ private:
     double capacity_ = 0.0;
     double tokens_ = 0.0;
     uint64_t free_bytes_ = 0;
-    Clock::time_point last_{};
+    Clock::time_point last_;
 };
 
 // Virtual-host and location routing. One instance is shared by all worker
@@ -202,15 +202,15 @@ private:
 
     struct TokenBucket {
         double tokens = 0.0;
-        std::chrono::steady_clock::time_point last_refill{};
+        std::chrono::steady_clock::time_point last_refill;
     };
 
     struct UpstreamRuntime;
 
     const CompiledHost* select_compiled_host(std::string_view raw_authority) const;
-    const CompiledLocation* match_compiled_location(const CompiledHost& host,
+    static const CompiledLocation* match_compiled_location(const CompiledHost& host,
                                                     std::string_view path,
-                                                    size_t* index) const;
+                                                    size_t* index);
 
     bool rate_limit_allow(const std::string& key, const LocationConfig& location) const;
 

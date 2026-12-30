@@ -23,8 +23,8 @@ struct ngtcp2_conn;
 struct nghttp3_conn;
 struct nghttp3_rcbuf;
 struct ngtcp2_crypto_conn_ref;
-typedef struct gnutls_certificate_credentials_st* gnutls_certificate_credentials_t;
-typedef struct gnutls_session_int* gnutls_session_t;
+using gnutls_certificate_credentials_t = struct gnutls_certificate_credentials_st*;
+using gnutls_session_t = struct gnutls_session_int*;
 
 namespace js {
 
@@ -77,7 +77,7 @@ struct Http3BodyBudget {
     static constexpr size_t max_connection_bytes = 16 * 1024 * 1024;   // 16 MiB
     static constexpr size_t max_global_bytes = 256 * 1024 * 1024;      // 256 MiB
 
-    enum class Result { ok, connection_limit, global_limit };
+    enum class Result : std::uint8_t { ok, connection_limit, global_limit };
 
     // Account for `length` additional buffered bytes. On success both counters
     // are increased; on failure neither counter is modified.
@@ -330,7 +330,7 @@ public:
     static constexpr std::chrono::seconds handshake_timeout{5};
 
     struct HandshakeRate {
-        std::chrono::steady_clock::time_point window_start{};
+        std::chrono::steady_clock::time_point window_start;
         size_t count = 0;
     };
 

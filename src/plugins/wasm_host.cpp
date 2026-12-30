@@ -119,7 +119,7 @@ bool WasmInterpreter::Impl::supported_host_import(std::string_view name) {
         std::string_view{"set_response_status"}, std::string_view{"set_response_header"},
         std::string_view{"set_response_body"}, std::string_view{"log_info"},
         std::string_view{"log_error"}, std::string_view{"kv_get"},
-        std::string_view{"kv_set"}
+        std::string_view{"kv_set"},
     };
     return std::find(names.begin(), names.end(), name) != names.end();
 }

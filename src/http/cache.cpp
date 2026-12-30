@@ -31,7 +31,7 @@ std::optional<std::string_view> response_header(const HttpResponse& response,
 
 HttpCache::HttpCache() : config_{} {}
 
-HttpCache::HttpCache(Config config) : config_(std::move(config)) {}
+HttpCache::HttpCache(Config config) : config_(config) {}
 
 std::optional<HttpResponse> HttpCache::get(const std::string& key) {
     if (!config_.enabled) {
@@ -250,11 +250,12 @@ HttpCache::CacheControl HttpCache::parse_cache_control(std::string_view header) 
             return true;
         };
 
-        if (name_is("no-cache")) cc.no_cache = true;
-        else if (name_is("no-store")) cc.no_store = true;
-        else if (name_is("private")) cc.private_ = true;
-        else if (name_is("must-revalidate")) cc.must_revalidate = true;
-        else if (eq != std::string_view::npos) {
+        if (name_is("no-cache")) {
+            cc.no_cache = true;
+        } else if (name_is("no-store")) { cc.no_store = true;
+        } else if (name_is("private")) { cc.private_ = true;
+        } else if (name_is("must-revalidate")) { cc.must_revalidate = true;
+        } else if (eq != std::string_view::npos) {
             auto val = directive.substr(eq + 1);
             while (!val.empty() && (val.front() == ' ' || val.front() == '\t'))
                 val.remove_prefix(1);

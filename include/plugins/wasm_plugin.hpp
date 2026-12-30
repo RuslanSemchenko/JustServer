@@ -1,6 +1,7 @@
 #pragma once
 
 #include "http/http_parser.hpp"
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,7 +21,7 @@ namespace js {
 // Plugins run in a sandboxed environment at near-native speed.
 
 // Plugin hook points (when plugins can intercept request processing)
-enum class PluginHook {
+enum class PluginHook : std::uint8_t {
     ON_REQUEST,           // Before any processing (can reject/modify)
     ON_RESPONSE,          // Before sending response (can modify)
     ON_ROUTE,             // Custom routing decision

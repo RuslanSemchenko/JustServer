@@ -48,10 +48,10 @@ private:
         uint8_t reserved;
     } __attribute__((packed));
 
-    std::string build_header(uint8_t type, uint16_t request_id, uint16_t content_length);
-    std::string build_begin_request(uint16_t request_id);
-    std::string encode_params(const std::unordered_map<std::string, std::string>& params);
-    std::string encode_name_value(std::string_view name, std::string_view value);
+    static std::string build_header(uint8_t type, uint16_t request_id, uint16_t content_length);
+    static std::string build_begin_request(uint16_t request_id);
+    static std::string encode_params(const std::unordered_map<std::string, std::string>& params);
+    static std::string encode_name_value(std::string_view name, std::string_view value);
 
     // Bounded deadlines: the backend must never be able to pin a worker thread
     static constexpr std::chrono::milliseconds CONNECT_TIMEOUT{2000};
@@ -63,9 +63,9 @@ private:
     using Clock = std::chrono::steady_clock;
 
     int connect_to_socket();
-    bool read_exact(int fd, char* buffer, size_t length, Clock::time_point deadline);
-    std::optional<std::string> read_response(int fd, Clock::time_point deadline);
-    std::optional<HttpResponse> parse_fcgi_response(std::string_view raw);
+    static bool read_exact(int fd, char* buffer, size_t length, Clock::time_point deadline);
+    static std::optional<std::string> read_response(int fd, Clock::time_point deadline);
+    static std::optional<HttpResponse> parse_fcgi_response(std::string_view raw);
 
     std::string socket_path_;
     std::chrono::milliseconds connect_timeout_{CONNECT_TIMEOUT};

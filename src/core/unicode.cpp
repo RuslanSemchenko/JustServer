@@ -234,18 +234,16 @@ bool Unicode::detect_shiftjis_bypass(std::string_view data) {
         auto byte = static_cast<uint8_t>(data[i]);
 
         // Shift-JIS lead byte ranges
-        if ((byte >= 0x81 && byte <= 0x9F) || (byte >= 0xE0 && byte <= 0xEF)) {
-            if (i + 1 < data.size()) {
-                auto trail = static_cast<uint8_t>(data[i + 1]);
+        if (((byte >= 0x81 && byte <= 0x9F) || (byte >= 0xE0 && byte <= 0xEF)) && (i + 1 < data.size())) {
+            auto trail = static_cast<uint8_t>(data[i + 1]);
 
-                // If trail byte happens to be an ASCII metacharacter
-                // this could be used to bypass security checks
-                if (trail == '/' || trail == '\\' || trail == '.' ||
-                    trail == '<' || trail == '>' || trail == '\'' ||
-                    trail == '"' || trail == '&' || trail == '|' ||
-                    trail == ';' || trail == '`') {
-                    return true;
-                }
+            // If trail byte happens to be an ASCII metacharacter
+            // this could be used to bypass security checks
+            if (trail == '/' || trail == '\\' || trail == '.' ||
+                trail == '<' || trail == '>' || trail == '\'' ||
+                trail == '"' || trail == '&' || trail == '|' ||
+                trail == ';' || trail == '`') {
+                return true;
             }
         }
     }

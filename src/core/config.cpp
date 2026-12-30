@@ -1,6 +1,7 @@
 #include "core/config.hpp"
 #include "core/logger.hpp"
 #include "core/admin_api.hpp"
+#include <cstdint>
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -68,7 +69,7 @@ static double parse_double_range(std::string_view key, std::string_view value,
     const char* end = begin + value.size();
     auto result = std::from_chars(begin, end, parsed);
     if (result.ec != std::errc{} || result.ptr != end ||
-        !(parsed >= min_value && parsed <= max_value)) {
+        parsed < min_value || parsed > max_value) {
         LOG_WARN("Invalid or out-of-range number for " + std::string(key) + ": '" +
                  std::string(value) + "', using default");
         return fallback;
@@ -100,9 +101,10 @@ static std::vector<std::string> split_list(std::string_view value) {
 
 static void set_config_bool(Config& config, std::string_view key, std::string_view value,
                             bool& target) {
-    if (value == "true" || value == "1" || value == "on") target = true;
-    else if (value == "false" || value == "0" || value == "off") target = false;
-    else {
+    if (value == "true" || value == "1" || value == "on") {
+        target = true;
+    } else if (value == "false" || value == "0" || value == "off") { target = false;
+    } else {
         const std::string message = "invalid boolean for " + std::string(key);
         LOG_ERROR("Config error: " + message);
         config.config_errors.push_back(message);
@@ -120,48 +122,49 @@ Config Config::defaults() {
 // Apply one top-level "key = value" pair. Unknown keys are ignored so that a
 // configuration written for a newer build still loads.
 static void apply_flat_key(Config& config, const std::string& key, const std::string& value) {
-    if (key == "bind_address") config.bind_address = value;
-    else if (key == "port")
+    if (key == "bind_address") {
+        config.bind_address = value;
+    } else if (key == "port") {
         config.port = static_cast<uint16_t>(parse_int_range(key, value, 1, 65535, config.port));
-    else if (key == "backlog")
+    } else if (key == "backlog") {
         config.backlog = parse_int_range(key, value, 1, 65535, config.backlog);
-    else if (key == "worker_threads")
+    } else if (key == "worker_threads") {
         config.worker_threads = parse_int_range(key, value, 1, 4096, config.worker_threads);
-    else if (key == "tls_cert") config.tls_cert_path = value;
-    else if (key == "tls_key") config.tls_key_path = value;
-    else if (key == "tls_enabled") config.tls_enabled = (value == "true" || value == "1");
-    else if (key == "ocsp_staple_file") config.ocsp_staple_file = value;
-    else if (key == "tls_session_tickets")
+    } else if (key == "tls_cert") { config.tls_cert_path = value;
+    } else if (key == "tls_key") { config.tls_key_path = value;
+    } else if (key == "tls_enabled") { config.tls_enabled = (value == "true" || value == "1");
+    } else if (key == "ocsp_staple_file") { config.ocsp_staple_file = value;
+    } else if (key == "tls_session_tickets") {
         config.tls_session_tickets = (value == "true" || value == "1");
-    else if (key == "tls_session_timeout")
+    } else if (key == "tls_session_timeout") {
         config.tls_session_timeout =
             parse_int_range(key, value, 0, 86400, config.tls_session_timeout);
-    else if (key == "mtls_enabled") config.mtls_enabled = (value == "true" || value == "1");
-    else if (key == "mtls_ca_cert") config.mtls_ca_cert = value;
-    else if (key == "mtls_verify_depth")
+    } else if (key == "mtls_enabled") { config.mtls_enabled = (value == "true" || value == "1");
+    } else if (key == "mtls_ca_cert") { config.mtls_ca_cert = value;
+    } else if (key == "mtls_verify_depth") {
         config.mtls_verify_depth =
             parse_int_range(key, value, 1, 10, config.mtls_verify_depth);
-    else if (key == "http2_cleartext") config.http2_cleartext = (value == "true" || value == "1");
-    else if (key == "http2_websockets") config.http2_websockets = (value == "true" || value == "1");
-    else if (key == "http3_enabled") config.http3_enabled = (value == "true" || value == "1");
-    else if (key == "http3_require_retry")
+    } else if (key == "http2_cleartext") { config.http2_cleartext = (value == "true" || value == "1");
+    } else if (key == "http2_websockets") { config.http2_websockets = (value == "true" || value == "1");
+    } else if (key == "http3_enabled") { config.http3_enabled = (value == "true" || value == "1");
+    } else if (key == "http3_require_retry") {
         config.http3_require_retry = (value == "true" || value == "1");
-    else if (key == "http3_port")
+    } else if (key == "http3_port") {
         config.http3_port = static_cast<uint16_t>(
             parse_int_range(key, value, 0, 65535, config.http3_port));
-    else if (key == "http3_alt_svc") config.http3_alt_svc = (value == "true" || value == "1");
-    else if (key == "http3_alt_svc_max_age")
+    } else if (key == "http3_alt_svc") { config.http3_alt_svc = (value == "true" || value == "1");
+    } else if (key == "http3_alt_svc_max_age") {
         config.http3_alt_svc_max_age =
             parse_int_range(key, value, 1, 2592000, config.http3_alt_svc_max_age);
-    else if (key == "acme_enabled") config.acme_enabled = (value == "true" || value == "1");
-    else if (key == "acme_email") config.acme_email = value;
-    else if (key == "acme_domains") config.acme_domains = split_list(value);
-    else if (key == "acme_storage") config.acme_storage_path = value;
-    else if (key == "acme_use_staging") config.acme_use_staging = (value == "true" || value == "1");
-    else if (key == "acme_directory_url") config.acme_directory_url = value;
-    else if (key == "acme_account_key_secret") config.acme_account_key_secret = value;
-    else if (key == "proxy_protocol") config.proxy_protocol = (value == "true" || value == "1");
-    else if (key == "proxy_protocol_trusted") {
+    } else if (key == "acme_enabled") { config.acme_enabled = (value == "true" || value == "1");
+    } else if (key == "acme_email") { config.acme_email = value;
+    } else if (key == "acme_domains") { config.acme_domains = split_list(value);
+    } else if (key == "acme_storage") { config.acme_storage_path = value;
+    } else if (key == "acme_use_staging") { config.acme_use_staging = (value == "true" || value == "1");
+    } else if (key == "acme_directory_url") { config.acme_directory_url = value;
+    } else if (key == "acme_account_key_secret") { config.acme_account_key_secret = value;
+    } else if (key == "proxy_protocol") { config.proxy_protocol = (value == "true" || value == "1");
+    } else if (key == "proxy_protocol_trusted") {
         config.proxy_protocol_trusted.clear();
         for (const auto& item : split_list(value)) {
             auto rule = parse_ip_rule(item, true);
@@ -174,62 +177,62 @@ static void apply_flat_key(Config& config, const std::string& key, const std::st
             config.proxy_protocol_trusted.push_back(*rule);
         }
     }
-    else if (key == "proxy_cache_max_bytes")
+    else if (key == "proxy_cache_max_bytes") {
         config.proxy_cache_max_bytes = static_cast<size_t>(parse_ll_range(
             key, value, 0, 1LL << 40, static_cast<long long>(config.proxy_cache_max_bytes)));
-    else if (key == "proxy_cache_max_entries")
+    } else if (key == "proxy_cache_max_entries") {
         config.proxy_cache_max_entries = static_cast<size_t>(parse_ll_range(
             key, value, 0, 10000000, static_cast<long long>(config.proxy_cache_max_entries)));
-    else if (key == "proxy_keepalive")
+    } else if (key == "proxy_keepalive") {
         config.proxy_keepalive = parse_int_range(key, value, 0, 1024, config.proxy_keepalive);
-    else if (key == "proxy_keepalive_timeout")
+    } else if (key == "proxy_keepalive_timeout") {
         config.proxy_keepalive_timeout =
             parse_int_range(key, value, 1, 3600, config.proxy_keepalive_timeout);
-    else if (key == "proxy_websocket_max_tunnels")
+    } else if (key == "proxy_websocket_max_tunnels") {
         config.proxy_websocket_max_tunnels =
             parse_int_range(key, value, 0, 100000, config.proxy_websocket_max_tunnels);
-    else if (key == "proxy_websocket_idle_timeout")
+    } else if (key == "proxy_websocket_idle_timeout") {
         config.proxy_websocket_idle_timeout =
             parse_int_range(key, value, 1, 86400, config.proxy_websocket_idle_timeout);
-    else if (key == "max_connections_per_ip")
+    } else if (key == "max_connections_per_ip") {
         config.max_connections_per_ip =
             parse_int_range(key, value, 1, 1000000, config.max_connections_per_ip);
-    else if (key == "header_read_timeout_ms")
+    } else if (key == "header_read_timeout_ms") {
         config.header_read_timeout_ms =
             parse_int_range(key, value, 1, 3600000, config.header_read_timeout_ms);
-    else if (key == "request_body_timeout_ms")
+    } else if (key == "request_body_timeout_ms") {
         config.request_body_timeout_ms =
             parse_int_range(key, value, 1, 3600000, config.request_body_timeout_ms);
-    else if (key == "keepalive_timeout")
+    } else if (key == "keepalive_timeout") {
         config.keepalive_timeout =
             parse_int_range(key, value, 0, 3600, config.keepalive_timeout);
-    else if (key == "keepalive_requests")
+    } else if (key == "keepalive_requests") {
         config.keepalive_requests =
             parse_int_range(key, value, 1, 1000000, config.keepalive_requests);
-    else if (key == "max_request_size")
+    } else if (key == "max_request_size") {
         config.max_request_size = static_cast<size_t>(parse_ll_range(
             key, value, 1, 1LL << 32, static_cast<long long>(config.max_request_size)));
-    else if (key == "document_root") config.document_root = value;
-    else if (key == "index_file") config.index_file = value;
-    else if (key == "chroot_enabled") config.chroot_enabled = (value == "true" || value == "1");
-    else if (key == "landlock") config.landlock = (value == "true" || value == "1");
-    else if (key == "fastcgi_socket") config.fastcgi_socket = value;
-    else if (key == "fastcgi_enabled") config.fastcgi_enabled = (value == "true" || value == "1");
-    else if (key == "waf_enabled") config.waf_enabled = (value == "true" || value == "1");
-    else if (key == "waf_body_inspection_limit")
+    } else if (key == "document_root") { config.document_root = value;
+    } else if (key == "index_file") { config.index_file = value;
+    } else if (key == "chroot_enabled") { config.chroot_enabled = (value == "true" || value == "1");
+    } else if (key == "landlock") { config.landlock = (value == "true" || value == "1");
+    } else if (key == "fastcgi_socket") { config.fastcgi_socket = value;
+    } else if (key == "fastcgi_enabled") { config.fastcgi_enabled = (value == "true" || value == "1");
+    } else if (key == "waf_enabled") { config.waf_enabled = (value == "true" || value == "1");
+    } else if (key == "waf_body_inspection_limit") {
         config.waf_body_inspection_limit = static_cast<size_t>(parse_ll_range(
             key, value, 0, 1LL << 32,
             static_cast<long long>(config.waf_body_inspection_limit)));
-    else if (key == "compression_enabled")
+    } else if (key == "compression_enabled") {
         set_config_bool(config, key, value, config.compression_enabled);
-    else if (key == "compression_min_size")
+    } else if (key == "compression_min_size") {
         config.compression_min_size = static_cast<size_t>(parse_ll_range(
             key, value, 0, 1LL << 30, static_cast<long long>(config.compression_min_size)));
-    else if (key == "compression_algorithms")
+    } else if (key == "compression_algorithms") {
         config.compression_algorithms = split_list(value);
-    else if (key == "jwt_secret") config.jwt_secret = value;
-    else if (key == "jwt_public_key") config.jwt_public_key_path = value;
-    else if (key == "jwt_public_key_pem") {
+    } else if (key == "jwt_secret") { config.jwt_secret = value;
+    } else if (key == "jwt_public_key") { config.jwt_public_key_path = value;
+    } else if (key == "jwt_public_key_pem") {
         config.jwt_public_key_pem = value;
         size_t newline = 0;
         while ((newline = config.jwt_public_key_pem.find("\\n", newline)) != std::string::npos) {
@@ -237,60 +240,60 @@ static void apply_flat_key(Config& config, const std::string& key, const std::st
             ++newline;
         }
     }
-    else if (key == "jwt_issuer") config.jwt_issuer = value;
-    else if (key == "jwt_audience") config.jwt_audience = value;
-    else if (key == "jwt_algorithms") config.jwt_algorithms = split_list(value);
-    else if (key == "jwt_clock_skew_seconds")
+    else if (key == "jwt_issuer") { config.jwt_issuer = value;
+    } else if (key == "jwt_audience") { config.jwt_audience = value;
+    } else if (key == "jwt_algorithms") { config.jwt_algorithms = split_list(value);
+    } else if (key == "jwt_clock_skew_seconds") {
         config.jwt_clock_skew_seconds = parse_int_range(key, value, 0, 3600,
                                                         config.jwt_clock_skew_seconds);
-    else if (key == "tracing_enabled")
+    } else if (key == "tracing_enabled") {
         set_config_bool(config, key, value, config.tracing_enabled);
-    else if (key == "antibot_enabled")
+    } else if (key == "antibot_enabled") {
         set_config_bool(config, key, value, config.antibot_enabled);
-    else if (key == "antibot_ja3_enabled")
+    } else if (key == "antibot_ja3_enabled") {
         set_config_bool(config, key, value, config.antibot_ja3_enabled);
-    else if (key == "antibot_rate_limit_enabled")
+    } else if (key == "antibot_rate_limit_enabled") {
         set_config_bool(config, key, value, config.antibot_rate_limit_enabled);
-    else if (key == "antibot_rate_limit_rps")
+    } else if (key == "antibot_rate_limit_rps") {
         config.antibot_rate_limit_rps = parse_double_range(key, value, 0.0, 1e9,
                                                            config.antibot_rate_limit_rps);
-    else if (key == "antibot_rate_limit_burst")
+    } else if (key == "antibot_rate_limit_burst") {
         config.antibot_rate_limit_burst = parse_double_range(key, value, 0.0, 1e9,
                                                              config.antibot_rate_limit_burst);
-    else if (key == "antibot_js_challenge_enabled")
+    } else if (key == "antibot_js_challenge_enabled") {
         set_config_bool(config, key, value, config.antibot_js_challenge_enabled);
-    else if (key == "antibot_pow_enabled")
+    } else if (key == "antibot_pow_enabled") {
         set_config_bool(config, key, value, config.antibot_pow_enabled);
-    else if (key == "antibot_pow_difficulty")
+    } else if (key == "antibot_pow_difficulty") {
         config.antibot_pow_difficulty = parse_int_range(key, value, 1, 32,
                                                         config.antibot_pow_difficulty);
-    else if (key == "microcache_ttl_seconds")
+    } else if (key == "microcache_ttl_seconds") {
         config.microcache_ttl_seconds = parse_int_range(key, value, 0, 3600,
                                                         config.microcache_ttl_seconds);
-    else if (key == "microcache_max_entries")
+    } else if (key == "microcache_max_entries") {
         config.microcache_max_entries = static_cast<size_t>(parse_ll_range(
             key, value, 0, 10000000, static_cast<long long>(config.microcache_max_entries)));
-    else if (key == "microcache_max_bytes")
+    } else if (key == "microcache_max_bytes") {
         config.microcache_max_bytes = static_cast<size_t>(parse_ll_range(
             key, value, 0, 1LL << 40, static_cast<long long>(config.microcache_max_bytes)));
-    else if (key == "antibot_geoip_enabled") config.geoip_enabled = (value == "true" || value == "1");
-    else if (key == "antibot_geoip_database") config.geoip_database_path = value;
-    else if (key == "antibot_blocked_countries") config.geoip_blocked_countries = split_list(value);
-    else if (key == "wasm_enabled") config.wasm_enabled = (value == "true" || value == "1");
-    else if (key == "wasm_plugin_dir") config.wasm_plugin_dir = value;
-    else if (key == "wasm_max_memory_mb")
+    } else if (key == "antibot_geoip_enabled") { config.geoip_enabled = (value == "true" || value == "1");
+    } else if (key == "antibot_geoip_database") { config.geoip_database_path = value;
+    } else if (key == "antibot_blocked_countries") { config.geoip_blocked_countries = split_list(value);
+    } else if (key == "wasm_enabled") { config.wasm_enabled = (value == "true" || value == "1");
+    } else if (key == "wasm_plugin_dir") { config.wasm_plugin_dir = value;
+    } else if (key == "wasm_max_memory_mb") {
         config.wasm_max_memory_bytes = static_cast<size_t>(
             parse_ll_range(key, value, 1, 4096,
                            static_cast<long long>(config.wasm_max_memory_bytes /
                                                   (1024 * 1024)))) * 1024 * 1024;
-    else if (key == "wasm_timeout_ms")
+    } else if (key == "wasm_timeout_ms") {
         config.wasm_execution_timeout_ms =
             parse_int_range(key, value, 1, 600000, config.wasm_execution_timeout_ms);
-    else if (key == "log_level") config.log_level = value;
+    } else if (key == "log_level") { config.log_level = value;
     // Access log
-    else if (key == "access_log_enabled") config.access_log_enabled = (value == "true" || value == "1");
-    else if (key == "access_log_path") config.access_log_path = value;
-    else if (key == "access_log_format") {
+    } else if (key == "access_log_enabled") { config.access_log_enabled = (value == "true" || value == "1");
+    } else if (key == "access_log_path") { config.access_log_path = value;
+    } else if (key == "access_log_format") {
         if (value == "combined" || value == "json") {
             config.access_log_format = value;
         } else {
@@ -298,64 +301,65 @@ static void apply_flat_key(Config& config, const std::string& key, const std::st
             config.access_log_format = "combined";
         }
     }
-    else if (key == "access_log_max_size_mb")
+    else if (key == "access_log_max_size_mb") {
         config.access_log_max_size_mb = parse_int_range(key, value, 0, 1024 * 1024,
                                                         config.access_log_max_size_mb);
-    else if (key == "access_log_keep")
+    } else if (key == "access_log_keep") {
         config.access_log_keep = parse_int_range(key, value, 0, 1000, config.access_log_keep);
     // Graceful shutdown
-    else if (key == "shutdown_grace_period_ms")
+    } else if (key == "shutdown_grace_period_ms") {
         config.shutdown_grace_period_ms = parse_int_range(key, value, 0, 600000,
                                                           config.shutdown_grace_period_ms);
     // Health endpoints
-    else if (key == "health_endpoints_enabled")
+    } else if (key == "health_endpoints_enabled") {
         config.health_endpoints_enabled = (value == "true" || value == "1");
-    else if (key == "strict_sni_host")
+    } else if (key == "strict_sni_host") {
         config.strict_sni_host = (value == "true" || value == "1");
-    else if (key == "limit_req_max_keys")
+    } else if (key == "limit_req_max_keys") {
         config.limit_req_max_keys = static_cast<size_t>(parse_ll_range(
             key, value, 1, 10000000, static_cast<long long>(config.limit_req_max_keys)));
-    else if (key == "precompressed_static")
+    } else if (key == "precompressed_static") {
         config.precompressed_static = (value == "true" || value == "1");
     // Rate limiting
-    else if (key == "rate_limit_rps")
+    } else if (key == "rate_limit_rps") {
         config.rate_limit_rps =
             parse_double_range(key, value, 0.0, 1e9, config.rate_limit_rps);
-    else if (key == "rate_limit_burst")
+    } else if (key == "rate_limit_burst") {
         config.rate_limit_burst =
             parse_double_range(key, value, 0.0, 1e9, config.rate_limit_burst);
     // Global limits
-    else if (key == "max_total_connections")
+    } else if (key == "max_total_connections") {
         config.max_total_connections =
             parse_int_range(key, value, 1, 10000000, config.max_total_connections);
-    else if (key == "max_memory_bytes")
+    } else if (key == "max_memory_bytes") {
         config.max_memory_bytes = static_cast<size_t>(parse_ll_range(
             key, value, 0, 1LL << 42, static_cast<long long>(config.max_memory_bytes)));
-    else if (key == "max_open_files")
+    } else if (key == "max_open_files") {
         config.max_open_files = parse_int_range(key, value, 0, 10000000, config.max_open_files);
     // Privilege dropping
-    else if (key == "drop_uid")
+    } else if (key == "drop_uid") {
         config.drop_uid = parse_int_range(key, value, -1, 0x7ffffffe, config.drop_uid);
-    else if (key == "drop_gid")
+    } else if (key == "drop_gid") {
         config.drop_gid = parse_int_range(key, value, -1, 0x7ffffffe, config.drop_gid);
     // Metrics access
-    else if (key == "metrics_localhost_only") config.metrics_localhost_only = (value == "true" || value == "1");
-    else if (key == "admin_listen") config.admin_listen = value;
-    else if (key == "admin_token") config.admin_token = value;
+    } else if (key == "metrics_localhost_only") { config.metrics_localhost_only = (value == "true" || value == "1");
+    } else if (key == "admin_listen") { config.admin_listen = value;
+    } else if (key == "admin_token") { config.admin_token = value;
     // Server header
-    else if (key == "server_header") config.server_header = value;
+    } else if (key == "server_header") { config.server_header = value;
     // Security headers
-    else if (key == "security_headers_enabled") config.security_headers.enabled = (value == "true" || value == "1");
-    else if (key == "csp_enabled") config.security_headers.csp_enabled = (value == "true" || value == "1");
-    else if (key == "csp_value") config.security_headers.csp_value = value;
-    else if (key == "hsts_enabled") config.security_headers.hsts_enabled = (value == "true" || value == "1");
-    else if (key == "hsts_value") config.security_headers.hsts_value = value;
-    else if (key == "xcto_enabled") config.security_headers.xcto_enabled = (value == "true" || value == "1");
-    else if (key == "xxss_enabled") config.security_headers.xxss_enabled = (value == "true" || value == "1");
-    else if (key == "xfo_enabled") config.security_headers.xfo_enabled = (value == "true" || value == "1");
-    else if (key == "xfo_value") config.security_headers.xfo_value = value;
-    else if (key == "referrer_policy_enabled") config.security_headers.referrer_policy_enabled = (value == "true" || value == "1");
-    else if (key == "referrer_policy_value") config.security_headers.referrer_policy_value = value;
+    } else if (key == "security_headers_enabled") { config.security_headers.enabled = (value == "true" || value == "1");
+    } else if (key == "csp_enabled") { config.security_headers.csp_enabled = (value == "true" || value == "1");
+    } else if (key == "csp_value") { config.security_headers.csp_value = value;
+    } else if (key == "hsts_enabled") { config.security_headers.hsts_enabled = (value == "true" || value == "1");
+    } else if (key == "hsts_value") { config.security_headers.hsts_value = value;
+    } else if (key == "xcto_enabled") { config.security_headers.xcto_enabled = (value == "true" || value == "1");
+    } else if (key == "xxss_enabled") { config.security_headers.xxss_enabled = (value == "true" || value == "1");
+    } else if (key == "xfo_enabled") { config.security_headers.xfo_enabled = (value == "true" || value == "1");
+    } else if (key == "xfo_value") { config.security_headers.xfo_value = value;
+    } else if (key == "referrer_policy_enabled") { config.security_headers.referrer_policy_enabled = (value == "true" || value == "1");
+    } else if (key == "referrer_policy_value") { config.security_headers.referrer_policy_value = value;
+}
 }
 
 namespace {
@@ -455,7 +459,7 @@ std::optional<IpRule> parse_ip_rule(std::string_view spec, bool allow) {
     const std::string text(spec);
     const auto slash = text.find('/');
     const std::string address_text = slash == std::string::npos ? text : text.substr(0, slash);
-    rule.ipv6 = address_text.find(':') != std::string::npos;
+    rule.ipv6 = address_text.contains(':');
 
     if (rule.ipv6) {
         in6_addr parsed{};
@@ -525,20 +529,14 @@ void apply_basic_auth(LocationConfig& location, const std::string& args) {
 // A Location target must never be able to split the response header.
 bool is_safe_url(std::string_view url) {
     if (url.empty() || url.size() > MAX_URL_LENGTH) return false;
-    for (const char c : url) {
-        const auto u = static_cast<unsigned char>(c);
-        if (u <= 0x20 || u == 0x7f) return false;
-    }
-    return true;
+    return std::ranges::all_of(url, [](unsigned char u) { return u > 0x20 && u != 0x7f; });
 }
 
 bool is_header_token(std::string_view value) {
     if (value.empty() || value.size() > 64) return false;
-    for (const char c : value) {
-        const auto u = static_cast<unsigned char>(c);
-        if (!std::isalnum(u) && c != '-' && c != '_') return false;
-    }
-    return true;
+    return std::ranges::all_of(value, [](unsigned char u) {
+        return std::isalnum(u) || u == '-' || u == '_';
+    });
 }
 
 // "https://example.com" or "http://host:8080"; no path, no userinfo.
@@ -559,11 +557,9 @@ bool is_valid_origin(std::string_view origin) {
         host = rest.substr(0, colon);
     }
     if (host.empty()) return false;
-    for (const char c : host) {
-        const auto u = static_cast<unsigned char>(c);
-        if (!std::isalnum(u) && c != '-' && c != '.') return false;
-    }
-    return true;
+    return std::ranges::all_of(host, [](unsigned char u) {
+        return std::isalnum(u) || u == '-' || u == '.';
+    });
 }
 
 void config_error(std::vector<std::string>& errors, const std::string& message) {
@@ -592,7 +588,8 @@ bool apply_cors_directive(CorsConfig& cors, const Directive& directive,
             } else if (is_valid_origin(origin) && cors.allow_origins.size() < MAX_CORS_ORIGINS) {
                 cors.allow_origins.push_back(to_lower_copy(origin));
             } else {
-                config_error(errors, "Invalid CORS origin '" + origin + "' in " + where);
+                config_error(errors, std::string("Invalid CORS origin '").append(origin)
+                                         .append("' in ").append(where));
                 return true;
             }
         }
@@ -601,7 +598,8 @@ bool apply_cors_directive(CorsConfig& cors, const Directive& directive,
         std::string joined;
         for (const auto& item : items) {
             if (!is_header_token(item)) {
-                config_error(errors, "Invalid token '" + item + "' for " + key + " in " + where);
+                config_error(errors, std::string("Invalid token '").append(item).append("' for ")
+                                         .append(key).append(" in ").append(where));
                 return true;
             }
             if (!joined.empty()) joined += ", ";
@@ -644,10 +642,11 @@ std::optional<RewriteRule> parse_rewrite(const std::vector<std::string>& args,
     rule.pattern = args[0];
     rule.replacement = args[1];
     if (args.size() == 3) {
-        if (args[2] == "last") rule.flag = RewriteFlag::LAST;
-        else if (args[2] == "redirect") rule.flag = RewriteFlag::REDIRECT;
-        else if (args[2] == "permanent") rule.flag = RewriteFlag::PERMANENT;
-        else {
+        if (args[2] == "last") {
+            rule.flag = RewriteFlag::LAST;
+        } else if (args[2] == "redirect") { rule.flag = RewriteFlag::REDIRECT;
+        } else if (args[2] == "permanent") { rule.flag = RewriteFlag::PERMANENT;
+        } else {
             error = "unknown rewrite flag '" + args[2] + "'";
             return std::nullopt;
         }
@@ -728,7 +727,7 @@ bool parse_proxy_pass(std::string_view spec, LocationConfig& location) {
         const auto u = static_cast<unsigned char>(c);
         if (u <= 0x20 || u == 0x7f || c == '?' || c == '#') return false;
     }
-    if (prefix.find("..") != std::string::npos) return false;
+    if (prefix.contains("..")) return false;
     while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
     location.proxy_pass_host = std::move(host);
     location.proxy_pass_port = static_cast<uint16_t>(port);
@@ -894,13 +893,13 @@ bool parse_named_proxy_pass(std::string_view spec, LocationConfig& location) {
     spec.remove_prefix(scheme.size());
     const auto slash = spec.find('/');
     const auto name = spec.substr(0, slash);
-    if (!is_valid_zone_name(name) || name.find(':') != std::string_view::npos) return false;
+    if (!is_valid_zone_name(name) || name.contains(':')) return false;
     std::string prefix(slash == std::string_view::npos ? std::string_view{} : spec.substr(slash));
     for (const char c : prefix) {
         const auto u = static_cast<unsigned char>(c);
         if (u <= 0x20 || u == 0x7f || c == '?' || c == '#') return false;
     }
-    if (prefix.find("..") != std::string::npos) return false;
+    if (prefix.contains("..")) return false;
     while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
     location.proxy_upstream = std::string(name);
     location.proxy_pass_prefix = std::move(prefix);
@@ -1173,7 +1172,8 @@ void parse_include(const std::string& pattern, Config& config, ParseState& state
     }
 
     glob_t matches{};
-    const int rc = glob(pattern.c_str(), 0, nullptr, &matches);
+    // Configuration is parsed by one thread at a time (start-up or reload).
+    const int rc = glob(pattern.c_str(), 0, nullptr, &matches);  // NOLINT(concurrency-mt-unsafe)
     if (rc == 0) {
         for (size_t i = 0; i < matches.gl_pathc; ++i) {
             if (state.files_parsed >= MAX_INCLUDE_FILES) {
@@ -1215,7 +1215,7 @@ void parse_config_file(const std::string& path, Config& config, ParseState& stat
     }
     ++state.files_parsed;
 
-    enum class Scope { TOP, HOST, LOCATION };
+    enum class Scope : std::uint8_t { TOP, HOST, LOCATION };
     Scope scope = Scope::TOP;
     size_t skip_depth = 0;
     bool host_valid = true;
@@ -1416,7 +1416,7 @@ Config Config::load_from_file(const std::string& path) {
             const auto bytes_read = static_cast<size_t>(key_file.gcount());
             key_contents.resize(bytes_read);
             if (bytes_read > (1U << 20) ||
-                key_contents.find("-----BEGIN ") == std::string::npos) {
+                !key_contents.contains("-----BEGIN ")) {
                 config.jwt_public_key_pem.clear();
                 config_error(config.config_errors, "jwt_public_key is not a valid PEM file");
                 jwt_configuration_valid = false;
@@ -1425,7 +1425,7 @@ Config Config::load_from_file(const std::string& path) {
             }
         }
     } else if (!config.jwt_public_key_pem.empty() &&
-               config.jwt_public_key_pem.find("-----BEGIN ") == std::string::npos) {
+               !config.jwt_public_key_pem.contains("-----BEGIN ")) {
         config_error(config.config_errors, "jwt_public_key_pem is not a PEM key");
         jwt_configuration_valid = false;
     }
@@ -1452,7 +1452,7 @@ Config Config::load_from_file(const std::string& path) {
             config.admin_listen.clear();
         } else if (config.admin_token.size() < ADMIN_TOKEN_MIN_LENGTH ||
                    config.admin_token.size() > ADMIN_TOKEN_MAX_LENGTH) {
-            config.config_errors.push_back("admin_token (16..256 bytes) is required when "
+            config.config_errors.emplace_back("admin_token (16..256 bytes) is required when "
                                            "admin_listen is set");
             config.admin_listen.clear();
         }
@@ -1460,7 +1460,7 @@ Config Config::load_from_file(const std::string& path) {
 
     // mTLS without a CA cannot verify anyone: fail closed.
     if (config.mtls_enabled && config.mtls_ca_cert.empty()) {
-        config.config_errors.push_back("mtls_enabled requires mtls_ca_cert");
+        config.config_errors.emplace_back("mtls_enabled requires mtls_ca_cert");
     }
 
     // A location referring to an unknown zone fails closed.

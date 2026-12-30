@@ -17,7 +17,7 @@ bool valid_header_name(const std::string& name) {
     constexpr std::string_view extra = "!#$%&'*+-.^_`|~";
     return !name.empty() && std::all_of(name.begin(), name.end(), [&](unsigned char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
-               (c >= 'A' && c <= 'Z') || extra.find(static_cast<char>(c)) != extra.npos;
+               (c >= 'A' && c <= 'Z') || extra.contains(static_cast<char>(c));
     });
 }
 
@@ -151,13 +151,13 @@ PluginResult PluginManager::execute_hook(PluginHook hook, HttpRequest& req, Http
 
         // Set up host functions for this request
         PluginHostFunctions funcs;
-        funcs.get_request_method = [&]() { return req.method_str; };
-        funcs.get_request_uri = [&]() { return req.uri; };
+        funcs.get_request_method = [&] { return req.method_str; };
+        funcs.get_request_uri = [&] { return req.uri; };
         funcs.get_request_header = [&](const std::string& name) {
             return std::string(req.get_header(name));
         };
-        funcs.get_request_body = [&]() { return req.body; };
-        funcs.get_client_ip = [&]() { return client_ip; };
+        funcs.get_request_body = [&] { return req.body; };
+        funcs.get_client_ip = [&] { return client_ip; };
 
         funcs.set_request_header = [&](const std::string& name, const std::string& value) {
             if (!valid_header_name(name) || !valid_header_value(value)) {
@@ -271,7 +271,7 @@ PluginResult PluginManager::execute_request_hooks(HttpRequest& req, HttpResponse
                                                   const std::string& client_ip) {
     PluginResult total;
     for (PluginHook hook : {PluginHook::ON_REQUEST, PluginHook::ON_AUTH,
-                            PluginHook::ON_ROUTE}) {
+                            PluginHook::ON_ROUTE,}) {
         PluginResult step = execute_hook(hook, req, resp, client_ip);
         total.modified_request |= step.modified_request;
         total.modified_response |= step.modified_response;

@@ -2,6 +2,7 @@
 #include "core/logger.hpp"
 #include "core/metrics.hpp"
 
+#include <algorithm>
 #include <sys/socket.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -57,6 +58,7 @@ static TlsOptions make_tls_options(const Config& config) {
 // The same SNI certificates for QUIC (GnuTLS).
 static std::vector<QuicSniCertificate> make_quic_sni_certificates(const TlsOptions& options) {
     std::vector<QuicSniCertificate> certificates;
+    certificates.reserve(options.sni_certificates.size());
     for (const auto& sni : options.sni_certificates) {
         certificates.push_back({sni.server_names, sni.cert_path, sni.key_path});
     }
@@ -104,14 +106,14 @@ Server::Server(Config config, std::string config_path)
         config_.max_connections_per_ip,
         config_.max_total_connections,
         config_.rate_limit_rps,
-        config_.rate_limit_burst
+        config_.rate_limit_burst,
       })
     , geoip_filter_(GeoIPFilter::Config{
         config_.geoip_database_path,
         config_.geoip_blocked_countries,
         false,
         false,
-        false
+        false,
       })
     , anti_bot_(make_antibot_config(config_))
     , microcache_(make_microcache_config(config_))
@@ -119,7 +121,7 @@ Server::Server(Config config, std::string config_path)
         config_.wasm_plugin_dir,
         config_.wasm_max_memory_bytes,
         std::chrono::milliseconds{config_.wasm_execution_timeout_ms},
-        config_.wasm_enabled
+        config_.wasm_enabled,
       })
     , file_handler_(config_) {
 
@@ -326,11 +328,9 @@ bool Server::start() {
 
     // Access log: opened after the privilege drop so that the file is created
     // with the final uid, but before the first connection is accepted.
-    if (config_.access_log_enabled) {
-        if (!access_log_.open(config_)) {
-            LOG_ERROR("Failed to open access log");
-            return false;
-        }
+    if (config_.access_log_enabled && !access_log_.open(config_)) {
+        LOG_ERROR("Failed to open access log");
+        return false;
     }
 
     // Start worker threads
@@ -486,10 +486,7 @@ const std::vector<ListenSocket>& Server::inherited_sockets() {
 bool Server::is_listener(int fd) const {
     if (fd < 0) return false;
     if (fd == listen_fd_) return true;
-    for (int extra : extra_listen_fds_) {
-        if (extra == fd) return true;
-    }
-    return false;
+    return std::ranges::contains(extra_listen_fds_, fd);
 }
 
 std::string Server::admin_status_json() const {
@@ -688,7 +685,7 @@ void Server::acme_challenge_loop() {
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         std::string request;
         std::array<char, 1024> buffer{};
-        while (request.size() < 8192 && request.find("\r\n\r\n") == std::string::npos) {
+        while (request.size() < 8192 && !request.contains("\r\n\r\n")) {
             ssize_t count = recv(client, buffer.data(), buffer.size(), 0);
             if (count <= 0) break;
             request.append(buffer.data(), static_cast<size_t>(count));
@@ -699,13 +696,14 @@ void Server::acme_challenge_loop() {
         auto line_end = request.find("\r\n");
         if (line_end != std::string::npos) {
             std::istringstream first_line(request.substr(0, line_end));
-            std::string method, target;
+            std::string method;
+            std::string target;
             first_line >> method >> target;
             constexpr std::string_view challenge_prefix = "/.well-known/acme-challenge/";
             if (method == "GET" && target.starts_with(challenge_prefix) &&
                 target.find_first_of("?#", challenge_prefix.size()) == std::string::npos) {
                 auto token = target.substr(challenge_prefix.size());
-                if (!token.empty() && token.find('/') == std::string::npos) {
+                if (!token.empty() && !token.contains('/')) {
                     auto key_authorization = acme_client_->handle_challenge(token);
                     if (key_authorization) {
                         status = 200;
@@ -714,7 +712,7 @@ void Server::acme_challenge_loop() {
                 }
             }
         }
-        auto reason = status == 200 ? "OK" : "Not Found";
+        const auto *reason = status == 200 ? "OK" : "Not Found";
         auto response = "HTTP/1.1 " + std::to_string(status) + " " + reason +
             "\r\nContent-Type: text/plain\r\nContent-Length: " +
             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
@@ -792,7 +790,8 @@ bool Server::apply_security() {
             return true;
         };
         if (!change_owner(storage)) return false;
-        std::filesystem::recursive_directory_iterator it(storage, ec), end;
+        std::filesystem::recursive_directory_iterator it(storage, ec);
+        std::filesystem::recursive_directory_iterator end;
         if (ec) {
             LOG_ERROR("ACME: cannot inspect storage before privilege drop: " + ec.message());
             return false;
@@ -828,30 +827,28 @@ bool Server::apply_security() {
     // Fail closed: a failed drop must never leave the server running as root.
     // Supplementary groups survive setuid(), so they must be dropped whenever
     // either identity changes -- not only when a GID was configured.
-    if (config_.drop_gid >= 0 || config_.drop_uid >= 0) {
-        if (setgroups(0, nullptr) != 0) {
-            const int setgroups_errno = errno;
-            // Tolerated only when already unprivileged and no supplementary
-            // group is held; everything else fails closed.
-            std::vector<gid_t> groups;
-            bool getgroups_ok = false;
-            const int count = getgroups(0, nullptr);
-            if (count >= 0 && count <= 65536) {
-                groups.resize(static_cast<size_t>(count));
-                const int got = getgroups(count, groups.data());
-                if (got >= 0 && got <= count) {
-                    groups.resize(static_cast<size_t>(got));
-                    getgroups_ok = true;
-                }
+    if ((config_.drop_gid >= 0 || config_.drop_uid >= 0) && setgroups(0, nullptr) != 0) {
+        const int setgroups_errno = errno;
+        // Tolerated only when already unprivileged and no supplementary
+        // group is held; everything else fails closed.
+        std::vector<gid_t> groups;
+        bool getgroups_ok = false;
+        const int count = getgroups(0, nullptr);
+        if (count >= 0 && count <= 65536) {
+            groups.resize(static_cast<size_t>(count));
+            const int got = getgroups(count, groups.data());
+            if (got >= 0 && got <= count) {
+                groups.resize(static_cast<size_t>(got));
+                getgroups_ok = true;
             }
-            if (setgroups_failure_is_fatal(geteuid(), getegid(), getgroups_ok, groups)) {
-                LOG_ERROR("Failed to clear supplementary groups: " +
-                          js::safe_strerror(setgroups_errno));
-                return false;
-            }
-            LOG_WARN("Cannot clear supplementary groups (unprivileged, none held): " +
-                     js::safe_strerror(setgroups_errno));
         }
+        if (setgroups_failure_is_fatal(geteuid(), getegid(), getgroups_ok, groups)) {
+            LOG_ERROR("Failed to clear supplementary groups: " +
+                      js::safe_strerror(setgroups_errno));
+            return false;
+        }
+        LOG_WARN("Cannot clear supplementary groups (unprivileged, none held): " +
+                 js::safe_strerror(setgroups_errno));
     }
     if (config_.drop_gid >= 0) {
         gid_t gid = static_cast<gid_t>(config_.drop_gid);
@@ -1115,7 +1112,7 @@ LandlockRules Server::landlock_rules() const {
         add_write(config_.acme_storage_path);
         // Outbound HTTPS to the ACME directory: resolver and CA bundle
         for (const char* p : {"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
-                              "/etc/gai.conf", "/etc/ssl"}) {
+                              "/etc/gai.conf", "/etc/ssl",}) {
             add_read(p);
         }
     }

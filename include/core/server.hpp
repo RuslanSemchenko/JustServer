@@ -92,7 +92,7 @@ private:
         bool in_epoll = false;
         bool expired = false;
         ConnWait wait = ConnWait::READ;
-        std::chrono::steady_clock::time_point deadline{};
+        std::chrono::steady_clock::time_point deadline;
     };
     // epoll data.u64 values at or above this are connection ids; smaller
     // values are plain fds (listeners, HTTP/3 socket).

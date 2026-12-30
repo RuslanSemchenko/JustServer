@@ -142,7 +142,7 @@ std::string AcmeClient::create_csr(const std::vector<std::string>& domains,
             ok = false;
             break;
         }
-        if (!san_names.empty()) san_names += ",";
+        if (!san_names.empty()) san_names += ',';
         san_names += "DNS:" + domain;
     }
     X509_EXTENSION* san = X509V3_EXT_conf_nid(
@@ -201,7 +201,8 @@ std::string AcmeClient::account_jwk(const std::string& account_key) {
     BIGNUM* y = nullptr;
     ok = ok && EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_EC_PUB_X, &x) == 1 &&
          EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_EC_PUB_Y, &y) == 1;
-    std::array<unsigned char, 32> x_bytes{}, y_bytes{};
+    std::array<unsigned char, 32> x_bytes{};
+    std::array<unsigned char, 32> y_bytes{};
     ok = ok && BN_bn2binpad(x, x_bytes.data(), static_cast<int>(x_bytes.size())) ==
                    static_cast<int>(x_bytes.size()) &&
          BN_bn2binpad(y, y_bytes.data(), static_cast<int>(y_bytes.size())) ==
@@ -241,7 +242,7 @@ std::string AcmeClient::create_jws(const std::string& payload, const std::string
     } else {
         protected_json += ",\"kid\":" + json_string(kid);
     }
-    protected_json += "}";
+    protected_json += '}';
     auto protected64 = base64url_encode(protected_json);
     auto payload64 = base64url_encode(payload);
     std::string signing_input = protected64 + "." + payload64;

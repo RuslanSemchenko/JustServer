@@ -2,6 +2,7 @@
 
 #include "core/config.hpp"
 
+#include <cstdint>
 #include <chrono>
 #include <cstddef>
 #include <ctime>
@@ -11,7 +12,7 @@
 
 namespace js {
 
-enum class AccessLogFormat {
+enum class AccessLogFormat : std::uint8_t {
     COMBINED,
     JSON,
 };
@@ -103,7 +104,7 @@ private:
     int fd_ = -1;
     bool owns_fd_ = false;
     size_t file_size_ = 0;
-    std::chrono::steady_clock::time_point last_flush_{};
+    std::chrono::steady_clock::time_point last_flush_;
 };
 
 } // namespace js

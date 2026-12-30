@@ -64,11 +64,6 @@ HttpCache::Config make_microcache_config(const Config& config) {
     return cache_config;
 }
 
-Tracer& worker_tracer() {
-    static thread_local Tracer tracer;
-    return tracer;
-}
-
 uint8_t compression_mask(const Config& config) {
     uint8_t mask = 0;
     for (const auto& algorithm : config.compression_algorithms) {
@@ -249,8 +244,9 @@ void Worker::apply_compression(const HttpRequest& req, HttpResponse& response) c
     if (!content_type || !Compressor::should_compress(*content_type)) return;
 
     auto* vary = find_header("vary");
-    if (!vary) response.headers["Vary"] = "Accept-Encoding";
-    else if (!header_has_token(*vary, "Accept-Encoding") && *vary != "*") {
+    if (!vary) {
+        response.headers["Vary"] = "Accept-Encoding";
+    } else if (!header_has_token(*vary, "Accept-Encoding") && *vary != "*") {
         *vary += ", Accept-Encoding";
     }
 
@@ -302,7 +298,7 @@ HttpResponse Worker::process_request(const HttpRequest& input_req,
     // Every return path below goes through finish() so that HTTP/2 and HTTP/3
     // requests end up in the access log as well.
     auto finish = [&](HttpResponse response) {
-        if (trace_context) worker_tracer().inject(*trace_context, response);
+        if (trace_context) js::Tracer::inject(*trace_context, response);
         apply_compression(req, response);
         apply_security_headers(response);
         const auto elapsed = std::chrono::duration<double, std::milli>(
@@ -346,9 +342,9 @@ HttpResponse Worker::process_request(const HttpRequest& input_req,
     }
 
     if (config_.tracing_enabled) {
-        const auto parent = worker_tracer().extract_or_create(req);
+        const auto parent = js::Tracer::extract_or_create(req);
         trace_context = parent.create_child();
-        worker_tracer().inject(*trace_context, req);
+        js::Tracer::inject(*trace_context, req);
     }
 
     HttpResponse resp;
@@ -792,7 +788,7 @@ bool Worker::respond(Http1Connection& conn, const HttpRequest& input_req) {
     std::optional<TraceContext> trace_context;
 
     auto finish = [&](HttpResponse resp, bool force_close, const SendLimits* limits) {
-        if (trace_context) worker_tracer().inject(*trace_context, resp);
+        if (trace_context) js::Tracer::inject(*trace_context, resp);
         apply_compression(req, resp);
         apply_security_headers(resp);
         const auto elapsed = std::chrono::duration<double, std::milli>(
@@ -861,9 +857,9 @@ bool Worker::respond(Http1Connection& conn, const HttpRequest& input_req) {
     }
 
     if (config_.tracing_enabled) {
-        const auto parent = worker_tracer().extract_or_create(req);
+        const auto parent = js::Tracer::extract_or_create(req);
         trace_context = parent.create_child();
-        worker_tracer().inject(*trace_context, req);
+        js::Tracer::inject(*trace_context, req);
     }
 
     if (plugin_manager_) {
@@ -1202,7 +1198,7 @@ HttpResponse Worker::serve_routed(const HttpRequest& req, const LocationConfig* 
                 location, file_ctx);
         }
 
-        auto send = [&]() {
+        auto send = [&] {
             return fcgi_->send_request(req, script_path.path, script_root.string());
         };
         return microcache_fetch(req, location, [&] {
@@ -1479,7 +1475,7 @@ void run_ws_tunnel(std::unique_ptr<WsTunnel> t) {
             if (n > 0) {
                 t->to_client.append(buf.data(), static_cast<size_t>(n));
                 progress = true;
-            } else if (!(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))) {
+            } else if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
                 up_eof = true;
             }
         }
@@ -1639,7 +1635,7 @@ H2TunnelOpen Worker::open_h2_tunnel(const HttpRequest& request, std::string_view
     std::optional<TraceContext> trace_context;
     auto refuse = [&](int status, std::string_view message) {
         result.response = HttpResponse::make_error(status, message);
-        if (trace_context) worker_tracer().inject(*trace_context, result.response);
+        if (trace_context) js::Tracer::inject(*trace_context, result.response);
         apply_security_headers(result.response);
         Metrics::instance().record_request(status, 0.0);
         log_access(&request, client_ip, status, result.response.body.size(), 0.0);
@@ -1682,9 +1678,9 @@ H2TunnelOpen Worker::open_h2_tunnel(const HttpRequest& request, std::string_view
     if (ddos_ && !ddos_->allow_request(client_ip)) return refuse(429, "Too Many Requests");
 
     if (config_.tracing_enabled) {
-        const auto parent = worker_tracer().extract_or_create(req);
+        const auto parent = js::Tracer::extract_or_create(req);
         trace_context = parent.create_child();
-        worker_tracer().inject(*trace_context, req);
+        js::Tracer::inject(*trace_context, req);
     }
 
     if (plugin_manager_) {
@@ -1710,7 +1706,7 @@ H2TunnelOpen Worker::open_h2_tunnel(const HttpRequest& request, std::string_view
         // Access control, redirects, auth and rate limits apply to tunnels too
         if (routed.handled) {
             result.response = std::move(routed.response);
-            if (trace_context) worker_tracer().inject(*trace_context, result.response);
+            if (trace_context) js::Tracer::inject(*trace_context, result.response);
             apply_security_headers(result.response);
             log_access(&req, client_ip, result.response.status_code,
                        result.response.body.size(), 0.0);
@@ -1722,7 +1718,7 @@ H2TunnelOpen Worker::open_h2_tunnel(const HttpRequest& request, std::string_view
             if (!routed.path_override.empty()) effective.path = routed.path_override;
             if (routed.query_override) effective.query_string = *routed.query_override;
             auto tunneled = open_h2_proxy_tunnel(effective, *routed.location, client_ip);
-            if (trace_context) worker_tracer().inject(*trace_context, tunneled.response);
+            if (trace_context) js::Tracer::inject(*trace_context, tunneled.response);
             return tunneled;
         }
     }
@@ -1753,7 +1749,7 @@ H2TunnelOpen Worker::open_h2_tunnel(const HttpRequest& request, std::string_view
 
     result.response.status_code = 200;
     result.response.status_text = "OK";
-    if (trace_context) worker_tracer().inject(*trace_context, result.response);
+    if (trace_context) js::Tracer::inject(*trace_context, result.response);
     apply_security_headers(result.response);
     Metrics::instance().record_request(200, 0.0);
     log_access(&req, client_ip, 200, 0, 0.0);
@@ -2136,7 +2132,7 @@ std::optional<ConnStep> Worker::drive_stream(Http1Connection& conn, bool expired
     }
 }
 
-bool Worker::is_php_request(std::string_view path) const {
+bool Worker::is_php_request(std::string_view path) {
     if (path.size() >= 4) {
         auto ext = path.substr(path.size() - 4);
         return ext == ".php";

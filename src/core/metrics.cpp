@@ -35,12 +35,12 @@ std::string_view location_label(const LocationConfig* location) {
 } // namespace
 
 Metrics::Metrics()
-    : start_time_(std::chrono::steady_clock::now()) {
+    : start_time_(std::chrono::steady_clock::now()), other_series_(add_series_locked(OTHER_VHOST, NO_LOCATION)) {
     for (auto& b : latency_buckets_) {
         b.store(0);
     }
     std::unique_lock lock(labels_mutex_);
-    other_series_ = add_series_locked(OTHER_VHOST, NO_LOCATION);
+
     add_series_locked(DEFAULT_VHOST, NO_LOCATION);
 }
 
@@ -239,7 +239,7 @@ HttpResponse Metrics::serve_metrics() const {
     out << "# TYPE justserver_request_duration_ms histogram\n";
 
     static const char* bucket_labels[] = {
-        "1", "5", "10", "25", "50", "100", "250", "500", "1000", "+Inf"
+        "1", "5", "10", "25", "50", "100", "250", "500", "1000", "+Inf",
     };
     uint64_t cumulative = 0;
     for (size_t i = 0; i < LATENCY_BUCKETS; ++i) {

@@ -21,6 +21,7 @@
 #include "security/anti_bot.hpp"
 #include "plugins/wasm_plugin.hpp"
 
+#include <cstdint>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -52,7 +53,7 @@ struct UpgradedStream {
 // worker thread, never by two threads at once.
 struct Http1Connection {
     using Clock = std::chrono::steady_clock;
-    enum class Phase { HANDSHAKE, READING, WRITING, H2, WS, PROXY_HEADER };
+    enum class Phase : std::uint8_t { HANDSHAKE, READING, WRITING, H2, WS, PROXY_HEADER };
 
     int fd = -1;
     std::string client_ip;          // effective client (PROXY protocol aware)
@@ -68,8 +69,8 @@ struct Http1Connection {
     size_t request_bytes = 0;
     bool request_started = false;   // at least one byte of the current request
     bool headers_done = false;
-    Clock::time_point request_start{};
-    Clock::time_point deadline{};   // handshake/header/body/idle/write deadline
+    Clock::time_point request_start;
+    Clock::time_point deadline;   // handshake/header/body/idle/write deadline
 
     // Writing
     std::string out;
@@ -93,7 +94,7 @@ struct Http1Connection {
 };
 
 // What a connection waits for after Worker::drive() returned.
-enum class ConnWait {
+enum class ConnWait : std::uint8_t {
     READ,       // socket readable, or the deadline
     WRITE,      // socket writable, or the deadline
     TIMER,      // only the deadline (limit_rate pacing)
@@ -103,7 +104,7 @@ enum class ConnWait {
 
 struct ConnStep {
     ConnWait wait = ConnWait::CLOSE;
-    std::chrono::steady_clock::time_point deadline{};
+    std::chrono::steady_clock::time_point deadline;
 };
 
 class Worker {
@@ -162,7 +163,7 @@ private:
     // TLS or plain HTTP start after the (optional) PROXY header.
     std::optional<ConnStep> start_transport(Http1Connection& conn);
 
-    enum class FeedResult { MORE, QUEUED, DETACHED };
+    enum class FeedResult : std::uint8_t { MORE, QUEUED, DETACHED };
     // Feed bytes of the current request.
     FeedResult feed_request(Http1Connection& conn, std::string_view data);
     // Build the response for a complete request and queue it for writing.
@@ -229,7 +230,7 @@ public:
 private:
 
     // Check if request is for a PHP file
-    bool is_php_request(std::string_view path) const;
+    static bool is_php_request(std::string_view path);
 
     // Virtual host / location routing shared by every worker thread. With a
     // SharedRouter the snapshot pinned for the current request is returned.

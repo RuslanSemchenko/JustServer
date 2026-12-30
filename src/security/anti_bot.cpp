@@ -108,7 +108,7 @@ int ja3_ex_data_index() {
     return index;
 }
 
-int capture_client_hello(SSL* ssl, int* alert, void*) {
+int capture_client_hello(SSL* ssl, int* alert, void* /*unused*/) {
     if (!ssl) {
         if (alert) *alert = SSL_AD_INTERNAL_ERROR;
         return SSL_CLIENT_HELLO_ERROR;
@@ -212,7 +212,7 @@ TlsFingerprinter::Fingerprint TlsFingerprinter::extract_ja3(ssl_st* ssl, const s
 }
 
 bool TlsFingerprinter::is_known_bot_fingerprint(std::string_view ja3_hash) {
-    return known_bot_hashes().count(std::string(ja3_hash)) > 0;
+    return known_bot_hashes().contains(std::string(ja3_hash));
 }
 
 void TlsFingerprinter::block_fingerprint(std::string_view ja3_hash) {
@@ -222,7 +222,7 @@ void TlsFingerprinter::block_fingerprint(std::string_view ja3_hash) {
 
 bool TlsFingerprinter::is_blocked(std::string_view ja3_hash) const {
     std::lock_guard lock(mutex_);
-    return blocked_fingerprints_.count(std::string(ja3_hash)) > 0;
+    return blocked_fingerprints_.contains(std::string(ja3_hash));
 }
 
 const std::unordered_set<std::string>& TlsFingerprinter::known_bot_hashes() {
@@ -244,9 +244,9 @@ const std::unordered_set<std::string>& TlsFingerprinter::known_bot_hashes() {
 // === Token Bucket Rate Limiter ===
 
 TokenBucketLimiter::TokenBucketLimiter() : config_{} {}
-TokenBucketLimiter::TokenBucketLimiter(Config config) : config_(std::move(config)) {}
+TokenBucketLimiter::TokenBucketLimiter(Config config) : config_(config) {}
 
-void TokenBucketLimiter::refill(Bucket& bucket) const {
+void TokenBucketLimiter::refill(Bucket& bucket) {
     auto now = std::chrono::steady_clock::now();
     auto elapsed = std::chrono::duration<double>(now - bucket.last_refill).count();
     bucket.tokens = std::min(bucket.burst, bucket.tokens + elapsed * bucket.rate);
@@ -465,7 +465,7 @@ setTimeout(function(){location.reload();},1500);
 // === Proof-of-Work Challenge ===
 
 PowChallenge::PowChallenge() : PowChallenge(Config{}) {}
-PowChallenge::PowChallenge(Config config) : config_(std::move(config)) {
+PowChallenge::PowChallenge(Config config) : config_(config) {
     secret_ = random_hex(32);
 }
 
@@ -558,7 +558,7 @@ bool PowChallenge::verify_solution(const std::string& challenge_id,
     return true;
 }
 
-HttpResponse PowChallenge::generate_challenge_page(const Challenge& challenge) const {
+HttpResponse PowChallenge::generate_challenge_page(const Challenge& challenge) {
     std::string html = R"(<!DOCTYPE html>
 <html><head><title>Security Check</title>
 <style>
@@ -759,31 +759,27 @@ AntiBotEngine::Verdict AntiBotEngine::inspect(const HttpRequest& req,
     }
 
     // 3. Rate limiting
-    if (config_.rate_limit_enabled) {
-        if (!rate_limiter_.allow(client_ip)) {
-            verdict.allowed = false;
-            verdict.reason = "Rate limit exceeded";
+    if (config_.rate_limit_enabled && !rate_limiter_.allow(client_ip)) {
+        verdict.allowed = false;
+        verdict.reason = "Rate limit exceeded";
 
-            HttpResponse resp;
-            resp.status_code = 429;
-            resp.status_text = "Too Many Requests";
-            resp.headers["Content-Type"] = "text/plain";
-            resp.headers["Retry-After"] = "10";
-            resp.body = "Rate limit exceeded. Please try again later.";
-            verdict.response = resp;
-            return verdict;
-        }
+        HttpResponse resp;
+        resp.status_code = 429;
+        resp.status_text = "Too Many Requests";
+        resp.headers["Content-Type"] = "text/plain";
+        resp.headers["Retry-After"] = "10";
+        resp.body = "Rate limit exceeded. Please try again later.";
+        verdict.response = std::move(resp);
+        return verdict;
     }
 
     // 4. JS Challenge (for browser clients)
-    if (config_.js_challenge_enabled) {
-        if (!js_challenge_.is_verified(req, client_ip)) {
-            verdict.allowed = false;
-            verdict.challenge = true;
-            verdict.reason = "JS challenge required";
-            verdict.response = js_challenge_.generate_challenge(client_ip);
-            return verdict;
-        }
+    if (config_.js_challenge_enabled && (!js_challenge_.is_verified(req, client_ip))) {
+        verdict.allowed = false;
+        verdict.challenge = true;
+        verdict.reason = "JS challenge required";
+        verdict.response = js_challenge_.generate_challenge(client_ip);
+        return verdict;
     }
 
     // 5. PoW Challenge (under attack mode)
@@ -813,7 +809,7 @@ AntiBotEngine::Verdict AntiBotEngine::inspect(const HttpRequest& req,
             verdict.allowed = false;
             verdict.challenge = true;
             verdict.reason = "PoW challenge required";
-            verdict.response = pow_challenge_.generate_challenge_page(challenge);
+            verdict.response = js::PowChallenge::generate_challenge_page(challenge);
             return verdict;
         }
     }

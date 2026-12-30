@@ -284,14 +284,13 @@ std::optional<std::string> FastCGIClient::read_response(int fd, Clock::time_poin
             continue; // Per-call timeout or signal: re-check the deadline
         }
         if (n <= 0) break;
-        if (n != sizeof(hdr)) {
-            // Partial header: finish it within the deadline
-            if (!read_exact(fd, reinterpret_cast<char*>(&hdr) + n,
-                            sizeof(hdr) - static_cast<size_t>(n), deadline)) {
+        // Partial header: finish it within the deadline
+        if (n != sizeof(hdr) && !read_exact(fd, reinterpret_cast<char*>(&hdr) + n,
+                                            sizeof(hdr) - static_cast<size_t>(n), deadline)) {
                 LOG_ERROR("FastCGI: incomplete header");
                 return std::nullopt;
             }
-        }
+
 
         uint16_t content_length = ntohs(hdr.content_length);
         uint8_t padding_length = hdr.padding_length;
@@ -397,8 +396,8 @@ std::optional<HttpResponse> FastCGIClient::parse_fcgi_response(std::string_view 
             auto sp = value.find(' ');
             auto code_str = (sp == std::string_view::npos) ? value : value.substr(0, sp);
             int code = 0;
-            auto* begin = code_str.data();
-            auto* end = code_str.data() + code_str.size();
+            const auto* begin = code_str.data();
+            const auto* end = code_str.data() + code_str.size();
             auto [ptr, ec] = std::from_chars(begin, end, code);
             if (ec != std::errc{} || ptr != end || code < 100 || code > 599) {
                 LOG_ERROR("FastCGI: invalid CGI Status header");

@@ -152,14 +152,14 @@ bool parse_client_address(std::string_view text, bool& ipv6,
     const std::string value(text);
     if (value.empty() || value.size() > 64) return false;
 
-    if (value.find(':') != std::string::npos) {
+    if (value.contains(':')) {
         in6_addr parsed{};
         if (inet_pton(AF_INET6, value.c_str(), &parsed) != 1) return false;
         std::array<uint8_t, 16> bytes{};
         std::memcpy(bytes.data(), &parsed, sizeof(parsed));
 
         static constexpr std::array<uint8_t, 12> kV4MappedPrefix = {
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff,};
         if (std::equal(kV4MappedPrefix.begin(), kV4MappedPrefix.end(), bytes.begin())) {
             address = {};
             std::memcpy(address.data(), bytes.data() + 12, 4);
@@ -324,7 +324,6 @@ void Router::report_upstream_result(std::string_view name, Backend* backend,
 SendRateLimiter::SendRateLimiter(uint64_t rate, uint64_t after, Clock::time_point now)
     : rate_(static_cast<double>(rate)),
       capacity_(std::max(1.0, static_cast<double>(rate) / 4.0)),
-      tokens_(0.0),
       free_bytes_(after),
       last_(now) {}
 
@@ -364,10 +363,9 @@ std::chrono::milliseconds SendRateLimiter::wait_time() const {
 bool Router::cors_origin_allowed(const CorsConfig& cors, std::string_view origin) {
     if (!cors.enabled || origin.empty()) return false;
     if (cors.allow_any) return true;
-    for (const auto& allowed : cors.allow_origins) {
-        if (iequals(allowed, origin)) return true;
-    }
-    return false;
+    return std::ranges::any_of(cors.allow_origins, [&](const auto& allowed) {
+        return iequals(allowed, origin);
+    });
 }
 
 bool Router::is_cors_preflight(const HttpRequest& req) {
@@ -400,7 +398,7 @@ HttpResponse Router::make_preflight_response(const CorsConfig& cors, const HttpR
     resp.status_code = 204;
     resp.status_text = "No Content";
     apply_cors_headers(cors, req, resp);
-    if (resp.headers.count("Access-Control-Allow-Origin") == 0) return resp;
+    if (!resp.headers.contains("Access-Control-Allow-Origin")) return resp;
     if (!cors.allow_methods.empty()) {
         resp.headers["Access-Control-Allow-Methods"] = cors.allow_methods;
     }
@@ -595,7 +593,7 @@ const VirtualHost* Router::select_host(std::string_view raw_authority) const {
 
 const Router::CompiledLocation* Router::match_compiled_location(const CompiledHost& host,
                                                                 std::string_view path,
-                                                                size_t* index) const {
+                                                                size_t* index) {
     const CompiledLocation* best_prefix = nullptr;
     size_t best_prefix_index = 0;
     size_t best_prefix_length = 0;
@@ -798,8 +796,8 @@ std::optional<std::string> Router::resolve_try_file(const std::filesystem::path&
     }
 
     if (expanded.empty() || expanded.front() != '/') return std::nullopt;
-    if (expanded.find("..") != std::string::npos) return std::nullopt;
-    if (expanded.find('\0') != std::string::npos) return std::nullopt;
+    if (expanded.contains("..")) return std::nullopt;
+    if (expanded.contains('\0')) return std::nullopt;
 
     std::error_code ec;
     const auto full = root / expanded.substr(1);
@@ -837,7 +835,7 @@ std::string Router::limit_req_key(const LimitReqZone& zone, const HttpRequest& r
                             const auto end = payload->find('"', i + 1);
                             if (end != std::string::npos) {
                                 decoded_sub = payload->substr(i + 1, end - i - 1);
-                                if (decoded_sub.find('\\') != std::string::npos) decoded_sub.clear();
+                                if (decoded_sub.contains('\\')) decoded_sub.clear();
                             }
                         }
                     }
@@ -946,7 +944,7 @@ RouteResult Router::route(const HttpRequest& req, std::string_view client_ip) co
         if (!compiled_location) {
             result.location = nullptr;
             if (path != req.path) result.path_override = path;
-            result.query_override = query;
+            result.query_override = std::move(query);
             if (result.cors && is_cors_preflight(req)) {
                 result.handled = true;
                 result.response = make_preflight_response(*result.cors, req);
@@ -973,22 +971,20 @@ RouteResult Router::route(const HttpRequest& req, std::string_view client_ip) co
             return result;
         }
 
-        if (!location.basic_auth_realm.empty()) {
-            if (!verify_basic_auth(location, req.get_header("authorization"))) {
-                fail(401, "Authentication required");
-                // The realm comes from the configuration; quotes are stripped so
-                // the header cannot be split.
-                std::string realm = location.basic_auth_realm;
-                realm.erase(std::remove_if(realm.begin(), realm.end(),
-                                           [](unsigned char c) {
-                                               return c == '"' || c == '\\' || c == '\r' ||
-                                                      c == '\n';
-                                           }),
-                            realm.end());
-                result.response.headers["WWW-Authenticate"] =
-                    "Basic realm=\"" + realm + "\", charset=\"UTF-8\"";
-                return result;
-            }
+        if ((!location.basic_auth_realm.empty()) && (!verify_basic_auth(location, req.get_header("authorization")))) {
+            fail(401, "Authentication required");
+            // The realm comes from the configuration; quotes are stripped so
+            // the header cannot be split.
+            std::string realm = location.basic_auth_realm;
+            realm.erase(std::remove_if(realm.begin(), realm.end(),
+                                       [](unsigned char c) {
+                                           return c == '"' || c == '\\' || c == '\r' ||
+                                                  c == '\n';
+                                       }),
+                        realm.end());
+            result.response.headers["WWW-Authenticate"] =
+                "Basic realm=\"" + realm + "\", charset=\"UTF-8\"";
+            return result;
         }
 
         if (location.auth_jwt) {
@@ -1066,7 +1062,7 @@ RouteResult Router::route(const HttpRequest& req, std::string_view client_ip) co
             if (absolute || rule.flag == RewriteFlag::REDIRECT ||
                 rule.flag == RewriteFlag::PERMANENT) {
                 std::string target = std::move(*expanded);
-                if (target.find('?') == std::string::npos && !req.query_string.empty()) {
+                if (!target.contains('?') && !req.query_string.empty()) {
                     target += "?" + req.query_string;
                 }
                 for (const char c : target) {

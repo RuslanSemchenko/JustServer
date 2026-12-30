@@ -25,7 +25,7 @@ struct ProxyHeader {
     size_t consumed = 0;      // Header length in bytes
 };
 
-enum class ProxyParseStatus {
+enum class ProxyParseStatus : std::uint8_t {
     OK,
     INCOMPLETE,               // Valid prefix, more bytes are needed
     INVALID,
@@ -47,7 +47,7 @@ ProxyParseResult parse_proxy_header(std::span<const uint8_t> data);
 // True if `ip` (textual IPv4/IPv6) is covered by one of the CIDR rules.
 bool ip_matches_any(std::string_view ip, std::span<const IpRule> rules);
 
-enum class ProxyReadStatus {
+enum class ProxyReadStatus : std::uint8_t {
     DONE,                     // Header consumed, effective address available
     NEED_MORE,                // Wait for readability (the caller owns the timeout)
     FAILED,                   // Untrusted peer, invalid header or EOF: close

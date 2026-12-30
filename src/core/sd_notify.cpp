@@ -43,9 +43,10 @@ SdNotifier::~SdNotifier() {
 }
 
 bool SdNotifier::init_from_env() {
-    watchdog_interval_ = parse_watchdog(std::getenv("WATCHDOG_USEC"),
-                                        std::getenv("WATCHDOG_PID"), ::getpid());
-    const char* socket_path = std::getenv("NOTIFY_SOCKET");
+    // Read-only environment access; nothing in the server calls setenv().
+    watchdog_interval_ = parse_watchdog(std::getenv("WATCHDOG_USEC"),  // NOLINT(concurrency-mt-unsafe)
+                                        std::getenv("WATCHDOG_PID"), ::getpid());  // NOLINT(concurrency-mt-unsafe)
+    const char* socket_path = std::getenv("NOTIFY_SOCKET");  // NOLINT(concurrency-mt-unsafe)
     if (socket_path == nullptr || *socket_path == '\0') return false;
     return init(socket_path);
 }
@@ -102,7 +103,7 @@ int parse_listen_fds(const char* listen_pid, const char* listen_fds, pid_t self)
 
 std::vector<int> take_listen_fds() {
     std::vector<int> fds;
-    const int count = parse_listen_fds(std::getenv("LISTEN_PID"), std::getenv("LISTEN_FDS"),
+    const int count = parse_listen_fds(std::getenv("LISTEN_PID"), std::getenv("LISTEN_FDS"),  // NOLINT(concurrency-mt-unsafe)
                                        ::getpid());
     for (int fd = SD_LISTEN_FDS_START; fd < SD_LISTEN_FDS_START + count; ++fd) {
         const int flags = ::fcntl(fd, F_GETFD);
@@ -175,9 +176,9 @@ bool classify_listen_socket(int fd, ListenSocket& out) {
 
 std::vector<ListenSocket> take_listen_sockets() {
     std::vector<ListenSocket> sockets;
-    const int count = parse_listen_fds(std::getenv("LISTEN_PID"), std::getenv("LISTEN_FDS"),
+    const int count = parse_listen_fds(std::getenv("LISTEN_PID"), std::getenv("LISTEN_FDS"),  // NOLINT(concurrency-mt-unsafe)
                                        ::getpid());
-    auto names = parse_listen_fdnames(std::getenv("LISTEN_FDNAMES"), static_cast<size_t>(count));
+    auto names = parse_listen_fdnames(std::getenv("LISTEN_FDNAMES"), static_cast<size_t>(count));  // NOLINT(concurrency-mt-unsafe)
     for (int i = 0; i < count; ++i) {
         const int fd = SD_LISTEN_FDS_START + i;
         const int flags = ::fcntl(fd, F_GETFD);

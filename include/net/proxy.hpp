@@ -3,6 +3,7 @@
 #include "http/http_parser.hpp"
 #include "net/load_balancer.hpp"
 #include "http/cache.hpp"
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -113,7 +114,7 @@ struct WsUpstream {
 };
 
 // Why an upstream exchange failed.
-enum class ProxyError {
+enum class ProxyError : std::uint8_t {
     NONE,
     CONNECT,       // Unreachable / refused / reset -> 502
     TIMEOUT,       // Connect or read timeout -> 504
@@ -189,7 +190,7 @@ public:
                                                     const std::string& client_ip, bool tls,
                                                     HttpResponse& error_response);
 
-    enum class Framing { NEED_MORE, COMPLETE, UNTIL_EOF, BAD };
+    enum class Framing : std::uint8_t { NEED_MORE, COMPLETE, UNTIL_EOF, BAD };
     // Decide whether `data` holds a complete HTTP/1.x response. On COMPLETE
     // `length` is its size and `reusable` tells whether the connection may be
     // kept alive. UNTIL_EOF: the body is delimited by connection close.
@@ -198,14 +199,14 @@ public:
 
 private:
     // Forward request to a backend
-    std::optional<HttpResponse> forward_to_backend(const HttpRequest& req,
+    static std::optional<HttpResponse> forward_to_backend(const HttpRequest& req,
                                                      Backend* backend,
                                                      const ProxyRoute& route,
                                                      const std::string& client_ip);
 
 
     // Perform the actual HTTP connection to the backend
-    std::optional<HttpResponse> do_http_request(const HttpRequest& req,
+    static std::optional<HttpResponse> do_http_request(const HttpRequest& req,
                                                   const Backend& backend,
                                                   const ProxyRoute& route);
 

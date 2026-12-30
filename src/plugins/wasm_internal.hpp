@@ -146,7 +146,7 @@ public:
         std::span<const uint8_t> data;
         if (!u32(length) || !bytes(length, data)) return false;
         value.assign(reinterpret_cast<const char*>(data.data()), data.size());
-        return value.find('\0') == std::string::npos;
+        return !value.contains('\0');
     }
 
 private:
@@ -190,7 +190,7 @@ struct BlockType {
 inline bool read_block_type(Reader& reader, const std::vector<FunctionType>& types,
                             BlockType& out) {
     static constexpr ValueType singles[] = {ValueType::I32, ValueType::I64,
-                                            ValueType::F32, ValueType::F64};
+                                            ValueType::F32, ValueType::F64,};
     int64_t raw = 0;
     const size_t start = reader.position();
     if (!reader.s33(raw)) return false;

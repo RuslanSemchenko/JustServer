@@ -87,7 +87,7 @@ void set_header_ci(std::unordered_map<std::string, std::string>& headers,
 void ReverseProxy::strip_hop_by_hop(std::unordered_map<std::string, std::string>& headers) {
     std::vector<std::string> remove = {
         "connection", "keep-alive", "proxy-connection", "te", "trailer",
-        "transfer-encoding", "upgrade", "proxy-authorization", "proxy-authenticate"
+        "transfer-encoding", "upgrade", "proxy-authorization", "proxy-authenticate",
     };
     // Collect every token listed in Connection header(s)
     for (const auto& [key, value] : headers) {
@@ -267,7 +267,7 @@ std::string encode_for_upstream(std::string_view s, std::string_view keep) {
     for (const char c : s) {
         const auto u = static_cast<unsigned char>(c);
         const bool plain = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
-                           (u >= '0' && u <= '9') || keep.find(c) != std::string_view::npos;
+                           (u >= '0' && u <= '9') || keep.contains(c);
         if (plain) {
             out.push_back(c);
         } else {
@@ -356,7 +356,7 @@ std::optional<HttpResponse> ReverseProxy::parse_upstream_response(std::string_vi
         }
         const auto lname = ascii_lower(name);
         if (lname == "transfer-encoding") {
-            if (ascii_lower(value).find("chunked") != std::string::npos) chunked = true;
+            if (ascii_lower(value).contains("chunked")) chunked = true;
         } else if (lname == "content-length") {
             size_t parsed = 0;
             const auto res = std::from_chars(value.data(), value.data() + value.size(), parsed);
@@ -367,7 +367,8 @@ std::optional<HttpResponse> ReverseProxy::parse_upstream_response(std::string_vi
             content_length = parsed;
         }
         auto& slot = resp.headers[std::string(name)];
-        slot = slot.empty() ? std::string(value) : slot + ", " + std::string(value);
+        if (!slot.empty()) slot += ", ";
+        slot += value;
     }
 
     if (chunked) {
@@ -501,10 +502,10 @@ ReverseProxy::Framing ReverseProxy::response_framing(std::string_view data, bool
         const auto lname = ascii_lower(line.substr(0, colon));
         const auto value = ascii_lower(trim_ows(line.substr(colon + 1)));
         if (lname == "connection") {
-            if (value.find("close") != std::string::npos) keep = false;
-            if (value.find("keep-alive") != std::string::npos) keep = true;
+            if (value.contains("close")) keep = false;
+            if (value.contains("keep-alive")) keep = true;
         } else if (lname == "transfer-encoding") {
-            if (value.find("chunked") != std::string::npos) chunked = true;
+            if (value.contains("chunked")) chunked = true;
         } else if (lname == "content-length") {
             size_t parsed = 0;
             const auto res = std::from_chars(value.data(), value.data() + value.size(), parsed);
@@ -973,7 +974,7 @@ std::optional<HttpResponse> ReverseProxy::exchange(const HttpRequest& req, const
     for (const auto& [name, value] : req.headers) {
         if (name.empty() || name.front() == ':' || has_ctl(name) || has_ctl(value)) continue;
         if (ascii_lower(name) == "connection") continue;
-        raw_req += name + ": " + value + "\r\n";
+        raw_req.append(name).append(": ").append(value).append("\r\n");
     }
     raw_req += use_pool ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n";
     raw_req += req.body;
@@ -1110,7 +1111,7 @@ std::optional<WsUpstream> ReverseProxy::open_websocket(const HttpRequest& req,
     for (const auto& [name, value] : up.headers) {
         if (name.empty() || has_ctl(name) || has_ctl(value)) continue;
         if (ascii_lower(name) == "connection") continue;
-        raw_req += name + ": " + value + "\r\n";
+        raw_req.append(name).append(": ").append(value).append("\r\n");
     }
     raw_req += "Connection: Upgrade\r\n\r\n";
 
@@ -1199,7 +1200,7 @@ std::optional<WsUpstream> ReverseProxy::open_websocket(const HttpRequest& req,
         const auto lname = ascii_lower(line.substr(0, colon));
         const auto value = ascii_lower(trim_ows(line.substr(colon + 1)));
         if (lname == "upgrade" && value == "websocket") upgrade_ok = true;
-        if (lname == "connection" && value.find("upgrade") != std::string::npos) {
+        if (lname == "connection" && value.contains("upgrade")) {
             connection_ok = true;
         }
         if (lname == "sec-websocket-accept" && !value.empty()) accept_ok = true;

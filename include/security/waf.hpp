@@ -68,7 +68,7 @@ private:
     int check_rce(std::string_view data, Verdict& v) const;
     int check_path_traversal(std::string_view data, Verdict& v) const;
     int check_protocol_attack(std::string_view data, Verdict& v) const;
-    int check_headers(const HttpRequest& req, Verdict& v) const;
+    static int check_headers(const HttpRequest& req, Verdict& v);
 
     // Scan a normalized payload through all attack patterns
     int scan_payload(std::string_view data, Verdict& v) const;

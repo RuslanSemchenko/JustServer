@@ -20,10 +20,7 @@ static constexpr auto TCHAR_TABLE = [] {
 // RFC 9110 token (tchar) check for methods and field names.
 static bool is_http_token(std::string_view s) {
     if (s.empty()) return false;
-    for (unsigned char c : s) {
-        if (!TCHAR_TABLE[c]) return false;
-    }
-    return true;
+    return std::ranges::all_of(s, [](unsigned char c) { return TCHAR_TABLE[c]; });
 }
 
 // ASCII case-insensitive comparison against a lowercase literal.
@@ -40,10 +37,7 @@ static bool iequals_lower(std::string_view s, std::string_view lower) {
 // Request target must be visible ASCII only (no SP, CTL or bytes >= 0x7f).
 static bool is_valid_request_target(std::string_view s) {
     if (s.empty()) return false;
-    for (unsigned char c : s) {
-        if (c <= 0x20 || c >= 0x7f) return false;
-    }
-    return true;
+    return std::ranges::all_of(s, [](unsigned char c) { return c > 0x20 && c < 0x7f; });
 }
 
 std::string_view HttpRequest::get_header(std::string_view name) const {
@@ -73,7 +67,7 @@ std::string HttpResponse::serialize() const {
 
     result += "HTTP/1.1 ";
     result += std::to_string(status_code);
-    result += " ";
+    result += ' ';
     result += status_text;
     result += "\r\n";
 
@@ -126,11 +120,11 @@ HttpResponse HttpResponse::make_error(int code, std::string_view message) {
 
     resp.body = "<!DOCTYPE html><html><head><title>";
     resp.body += std::to_string(code);
-    resp.body += " ";
+    resp.body += ' ';
     resp.body += resp.status_text;
     resp.body += "</title></head><body><h1>";
     resp.body += std::to_string(code);
-    resp.body += " ";
+    resp.body += ' ';
     resp.body += resp.status_text;
     resp.body += "</h1><p>";
     resp.body += message;
@@ -214,10 +208,8 @@ HttpParser::State HttpParser::feed(std::span<const char> data) {
                 remaining = remaining.substr(line_end + 2);
             }
 
-            if (!line.empty()) {
-                if (!parse_header_line(line)) {
-                    return State::ERROR;
-                }
+            if ((!line.empty()) && (!parse_header_line(line))) {
+                return State::ERROR;
             }
         }
 
@@ -409,7 +401,7 @@ void HttpParser::reset() {
 
 bool HttpParser::parse_request_line(std::string_view line) {
     // Reject lines with null bytes
-    if (line.find('\0') != std::string_view::npos) {
+    if (line.contains('\0')) {
         error_ = "Null byte in request line";
         return false;
     }

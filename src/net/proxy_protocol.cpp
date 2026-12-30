@@ -11,7 +11,7 @@ namespace js {
 namespace {
 
 constexpr std::array<uint8_t, 12> V2_SIGNATURE = {
-    0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A};
+    0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,};
 constexpr std::string_view V1_PREFIX = "PROXY ";
 constexpr size_t MAX_V1_ADDRESS_LENGTH = 45;
 
@@ -219,7 +219,7 @@ bool ip_matches_any(std::string_view ip, std::span<const IpRule> rules) {
     char buf[MAX_V1_ADDRESS_LENGTH + 1] = {};
     std::memcpy(buf, ip.data(), ip.size());
     std::array<uint8_t, 16> addr{};
-    const bool ipv6 = ip.find(':') != std::string_view::npos;
+    const bool ipv6 = ip.contains(':');
     if (inet_pton(ipv6 ? AF_INET6 : AF_INET, buf, addr.data()) != 1) return false;
 
     for (const auto& rule : rules) {

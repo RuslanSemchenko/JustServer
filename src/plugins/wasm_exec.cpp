@@ -202,8 +202,8 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
     };
 
     controls.push_back({0xff, 0, body.code.size() - 1, body.code.size() - 1,
-                        0, {}, type.results});
-    auto function_results = [&]() -> std::optional<std::vector<Value>> {
+                        0, {}, type.results,});
+    auto function_results = [&] -> std::optional<std::vector<Value>> {
         if (stack.size() != type.results.size() || !top_matches(type.results, 0)) {
             fail("function results do not match its type");
             return std::nullopt;
@@ -225,7 +225,8 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
         if (!code.byte(opcode)) break;
         uint32_t immediate = 0;
         int64_t signed_immediate = 0;
-        Value a, b;
+        Value a;
+        Value b;
         switch (opcode) {
             case 0x00:
                 fail("WebAssembly unreachable instruction executed");
@@ -257,14 +258,14 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                 if (opcode == 0x04 && !condition) {
                     if (alt != body.code.size()) {
                         controls.push_back({opcode, code.position(), end, alt,
-                                            height, block_type.params, block_type.results});
+                                            height, block_type.params, block_type.results,});
                         code = Reader(body.code, alt + 1);
                     } else {
                         code = Reader(body.code, end + 1);
                     }
                 } else {
                     controls.push_back({opcode, code.position(), end, alt, height,
-                                        block_type.params, block_type.results});
+                                        block_type.params, block_type.results,});
                 }
                 break;
             }
@@ -340,7 +341,8 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                         return std::nullopt;
                     }
                 } else {
-                    uint32_t type_index = 0, table_index = 0;
+                    uint32_t type_index = 0;
+                    uint32_t table_index = 0;
                     if (!code.u32(type_index) || type_index >= types.size() ||
                         !code.u32(table_index) || table_index != 0 || !has_table) {
                         fail("invalid call_indirect");
@@ -348,11 +350,13 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                     }
                     if (!pop(ValueType::I32, a)) return std::nullopt;
                     const size_t slot = a.as_i32();
-                    if (slot >= table.size() || !table[slot]) {
+                    const std::optional<uint32_t> target =
+                        slot < table.size() ? table[slot] : std::nullopt;
+                    if (!target.has_value()) {
                         fail("call_indirect to an empty or out-of-range table slot");
                         return std::nullopt;
                     }
-                    index = *table[slot];
+                    index = *target;
                     const auto& actual = types[index < imports.size()
                         ? imports[index].type_index : function_types[index - imports.size()]];
                     if (actual.params != types[type_index].params ||
@@ -441,7 +445,8 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
             case 0x2c: case 0x2d:
             case 0x2e: case 0x2f: case 0x30: case 0x31:
             case 0x32: case 0x33: case 0x34: case 0x35: {
-                uint32_t alignment = 0, offset = 0;
+                uint32_t alignment = 0;
+                uint32_t offset = 0;
                 if (!code.u32(alignment) || !code.u32(offset) ||
                     !pop(ValueType::I32, a)) {
                     fail("invalid memory load");
@@ -505,7 +510,8 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
             }
             case 0x36: case 0x37: case 0x38: case 0x39:
             case 0x3a: case 0x3b: case 0x3c: case 0x3d: case 0x3e: {
-                uint32_t alignment = 0, offset = 0;
+                uint32_t alignment = 0;
+                uint32_t offset = 0;
                 if (!code.u32(alignment) || !code.u32(offset)) {
                     fail("invalid memory store immediate");
                     return std::nullopt;
@@ -660,7 +666,9 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
             case 0x71: case 0x72: case 0x73: case 0x74: case 0x75:
             case 0x76: case 0x77: case 0x78: {
                 if (!pop(ValueType::I32, b) || !pop(ValueType::I32, a)) return std::nullopt;
-                uint32_t x = a.as_i32(), y = b.as_i32(), result = 0;
+                uint32_t x = a.as_i32();
+                uint32_t y = b.as_i32();
+                uint32_t result = 0;
                 switch (opcode) {
                     case 0x6a: result = x + y; break;
                     case 0x6b: result = x - y; break;
@@ -713,7 +721,9 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
             case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
             case 0x88: case 0x89: case 0x8a: {
                 if (!pop(ValueType::I64, b) || !pop(ValueType::I64, a)) return std::nullopt;
-                uint64_t x = a.as_i64(), y = b.as_i64(), result = 0;
+                uint64_t x = a.as_i64();
+                uint64_t y = b.as_i64();
+                uint64_t result = 0;
                 switch (opcode) {
                     case 0x7c: result = x + y; break;
                     case 0x7d: result = x - y; break;
@@ -781,7 +791,9 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
             case 0xfc: {
                 uint32_t operation = 0;
                 uint8_t memory_index = 0;
-                Value destination, source, length;
+                Value destination;
+                Value source;
+                Value length;
                 if (!code.u32(operation) || (operation != 10 && operation != 11) ||
                     !code.byte(memory_index) || memory_index != 0 ||
                     (operation == 10 && (!code.byte(memory_index) || memory_index != 0)) ||

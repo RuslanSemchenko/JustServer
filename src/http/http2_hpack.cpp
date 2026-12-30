@@ -273,7 +273,7 @@ static constexpr std::array<HuffmanEntry, 257> HUFFMAN_TABLE = {{
     {0x7fffff0, 27},  // 254
     {0x3ffffee, 26},  // 255
     {0x3fffffff, 30}, // 256 EOS
-}};
+},};
 
 // Trie-based Huffman decoder -- O(n) where n is the decoded length.
 // The trie is built once on first use from HUFFMAN_TABLE and cached in a
@@ -287,7 +287,7 @@ struct HuffmanTrieNode {
 };
 
 [[maybe_unused]] static const std::vector<HuffmanTrieNode>& get_huffman_trie() {
-    static const auto trie = []() {
+    static const auto trie = [] {
         std::vector<HuffmanTrieNode> nodes;
         nodes.reserve(1024);
         nodes.push_back({-1, {0, 0}}); // root
@@ -359,14 +359,14 @@ struct HuffmanLookup {
                     if (idx >= 0 && idx < HUFF_LOOKUP_SIZE) {
                         fast_table[idx] = {
                             static_cast<int16_t>(sym),
-                            h.bits
+                            h.bits,
                         };
                     }
                 }
             } else {
                 if (long_code_count < 160) {
                     long_codes[long_code_count++] = {
-                        h.code, h.bits, static_cast<uint8_t>(sym)
+                        h.code, h.bits, static_cast<uint8_t>(sym),
                     };
                 }
             }
@@ -576,7 +576,7 @@ std::optional<std::pair<std::string, std::string>> HPACKDecoder::lookup(size_t i
 
     size_t dyn_index = index - STATIC_TABLE_SIZE - 1;
     if (dyn_index < dynamic_table_.size()) {
-        auto& entry = dynamic_table_[dyn_index];
+        const auto& entry = dynamic_table_[dyn_index];
         return std::pair{entry.name, entry.value};
     }
 
@@ -656,7 +656,8 @@ HPACKDecoder::decode(std::span<const uint8_t> data) {
             auto index = decode_integer(data, 6);
             if (!index) return std::nullopt;
 
-            std::string name, value;
+            std::string name;
+            std::string value;
             if (*index > 0) {
                 auto entry = lookup(static_cast<size_t>(*index));
                 if (!entry) return std::nullopt;
@@ -697,7 +698,8 @@ HPACKDecoder::decode(std::span<const uint8_t> data) {
             auto index = decode_integer(data, prefix);
             if (!index) return std::nullopt;
 
-            std::string name, value;
+            std::string name;
+            std::string value;
             if (*index > 0) {
                 auto entry = lookup(static_cast<size_t>(*index));
                 if (!entry) return std::nullopt;

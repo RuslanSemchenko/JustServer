@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <cstddef>
 #include <string>
 #include <mutex>
@@ -9,7 +10,7 @@
 
 namespace js {
 
-enum class NegotiatedProtocol {
+enum class NegotiatedProtocol : std::uint8_t {
     HTTP_1_1,
     HTTP_2,
     UNKNOWN,

@@ -98,7 +98,7 @@ private:
 
     // Storage helpers
     std::string resolve_account_key_secret() const;
-    bool save_cert(const std::string& domain, const CertInfo& cert);
+    bool save_cert(const std::string& domain, const CertInfo& cert) const;
     std::optional<CertInfo> load_cert(const std::string& domain) const;
     bool save_account_key(const std::string& key_pem);
     std::optional<std::string> load_account_key(bool* was_plaintext) const;

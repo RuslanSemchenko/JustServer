@@ -28,15 +28,13 @@ bool WsHandshake::is_upgrade_request(const HttpRequest& req) {
     std::string lower_conn(connection);
     std::transform(lower_conn.begin(), lower_conn.end(), lower_conn.begin(),
                    [](unsigned char c) { return std::tolower(c); });
-    if (lower_conn.find("upgrade") == std::string::npos) return false;
+    if (!lower_conn.contains("upgrade")) return false;
 
     auto key = req.get_header("Sec-WebSocket-Key");
     if (key.empty()) return false;
 
     auto version = req.get_header("Sec-WebSocket-Version");
-    if (version != "13") return false;
-
-    return true;
+    return version == "13";
 }
 
 std::string WsHandshake::compute_accept_key(std::string_view client_key) {

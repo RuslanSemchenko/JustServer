@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <sys/types.h>
 
 #include <span>
@@ -21,7 +22,7 @@ bool setgroups_failure_is_fatal(uid_t euid, gid_t egid, bool getgroups_ok,
 bool allow_address_space_limit();
 
 // Landlock filesystem sandbox
-enum class LandlockStatus {
+enum class LandlockStatus : std::uint8_t {
     APPLIED,       // Ruleset enforced
     UNSUPPORTED,   // Kernel has no Landlock (or it is disabled)
     FAILED,        // Supported but could not be enforced

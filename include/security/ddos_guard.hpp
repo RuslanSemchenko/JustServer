@@ -52,7 +52,7 @@ private:
         std::chrono::steady_clock::time_point last_refill;
     };
 
-    void refill_tokens(IpEntry& entry) const;
+    static void refill_tokens(IpEntry& entry);
     void cleanup_locked(std::chrono::steady_clock::time_point now);
 
     Config config_;

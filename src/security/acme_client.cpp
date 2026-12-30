@@ -348,8 +348,8 @@ std::optional<std::string> AcmeClient::handle_challenge(std::string_view token) 
 
 bool AcmeClient::valid_domain(std::string_view domain) {
     if (domain.empty() || domain.size() > 253 || domain.front() == '.' ||
-        domain.back() == '.' || domain.find("..") != std::string_view::npos ||
-        domain.find('*') != std::string_view::npos) return false;
+        domain.back() == '.' || domain.contains("..") ||
+        domain.contains('*')) return false;
     size_t start = 0;
     while (start < domain.size()) {
         size_t end = domain.find('.', start);
@@ -358,7 +358,7 @@ bool AcmeClient::valid_domain(std::string_view domain) {
         if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-')
             return false;
         for (unsigned char ch : label) {
-            if (!(std::isalnum(ch) || ch == '-')) return false;
+            if (!std::isalnum(ch) && ch != '-') return false;
         }
         start = end + 1;
     }
@@ -367,7 +367,7 @@ bool AcmeClient::valid_domain(std::string_view domain) {
 
 // === Storage helpers ===
 
-bool AcmeClient::save_cert(const std::string& domain, const CertInfo& cert) {
+bool AcmeClient::save_cert(const std::string& domain, const CertInfo& cert) const {
     if (!valid_domain(domain)) return false;
     auto dir = std::filesystem::path(config_.storage_path) / domain;
     std::error_code ec;
@@ -444,8 +444,9 @@ std::string AcmeClient::resolve_account_key_secret() const {
     if (!config_.account_key_secret.empty()) {
         return config_.account_key_secret;
     }
-    if (const char* env = std::getenv("JUSTSERVER_ACME_KEY_SECRET")) {
-        if (*env != '\0') return std::string(env);
+    // Read-only environment access; nothing in the server calls setenv().
+    if (const char* env = std::getenv("JUSTSERVER_ACME_KEY_SECRET"); env && *env != '\0') {  // NOLINT(concurrency-mt-unsafe)
+        return std::string(env);
     }
     return {};
 }

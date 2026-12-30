@@ -11,8 +11,8 @@
 
 namespace js {
 
-IoUringLoop::IoUringLoop(uint32_t queue_depth, uint32_t flags) {
-    ring_ = new io_uring{};
+IoUringLoop::IoUringLoop(uint32_t queue_depth, uint32_t flags) : ring_(new io_uring{}) {
+
     struct io_uring_params params{};
     params.flags = flags;
 
@@ -186,7 +186,7 @@ void IoUringLoop::async_timeout(std::chrono::milliseconds ms, IoCallback cb) {
     pending_[id] = {[cb = std::move(cb), ts](int32_t res, uint32_t flags) {
         delete ts;
         cb(res, flags);
-    }, IoOp::TIMEOUT, false};
+    }, IoOp::TIMEOUT, false,};
     ++pending_ops_;
     ++total_submissions_;
 }

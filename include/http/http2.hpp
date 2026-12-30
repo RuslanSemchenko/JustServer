@@ -258,6 +258,7 @@ private:
 
     // Handle individual frame types
     std::string handle_frame(const H2Frame& frame);
+    std::string handle_priority(const H2Frame& frame);
     std::string handle_settings(const H2Frame& frame);
     // Apply a SETTINGS payload; returns the connection error, if any
     std::optional<H2Error> apply_settings(std::string_view payload, bool& window_changed);

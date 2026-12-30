@@ -2,6 +2,7 @@
 #include "core/logger.hpp"
 #include <cstring>
 #include <algorithm>
+#include <charconv>
 #include <arpa/inet.h>
 #include <array>
 
@@ -45,6 +46,15 @@ HttpMethod parse_method(std::string_view m) {
 // Responses with these status codes never carry a body (RFC 9110 Section 6.4.1)
 bool status_forbids_body(int status) {
     return (status >= 100 && status < 200) || status == 204 || status == 304;
+}
+
+bool content_length_matches(const HttpRequest& request) {
+    auto declared = request.headers.find("content-length");
+    if (declared == request.headers.end()) return true;
+    const std::string_view text = declared->second;
+    size_t length = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), length);
+    return error == std::errc{} && end == text.data() + text.size() && length == request.body.size();
 }
 
 } // namespace
@@ -153,7 +163,7 @@ std::string Http2Connection::handle_frame(const H2Frame& frame) {
         case H2FrameType::PRIORITY:
             if (frame.stream_id == 0) return build_goaway(H2Error::PROTOCOL_ERROR);
             if (frame.payload.size() != 5) return build_rst_stream(frame.stream_id, H2Error::FRAME_SIZE_ERROR);
-            return {}; // Advisory only
+            return handle_priority(frame);
         case H2FrameType::PUSH_PROMISE:
             // Clients must never send PUSH_PROMISE (RFC 9113 Section 8.4)
             return build_goaway(H2Error::PROTOCOL_ERROR, "PUSH_PROMISE from client");
@@ -161,6 +171,19 @@ std::string Http2Connection::handle_frame(const H2Frame& frame) {
             // Unknown frame types are ignored per spec
             return {};
     }
+}
+
+std::string Http2Connection::handle_priority(const H2Frame& frame) {
+    // The signal itself is advisory and ignored, but a stream that depends on
+    // itself is an error (RFC 7540 Section 5.3.1)
+    if ((read_u32(frame.payload, 0) & 0x7FFFFFFF) != frame.stream_id) return {};
+
+    // RST_STREAM must not be sent for an idle stream
+    if (frame.stream_id > last_stream_id_) {
+        return build_goaway(H2Error::PROTOCOL_ERROR, "Stream depends on itself");
+    }
+    streams_.erase(frame.stream_id);
+    return build_rst_stream(frame.stream_id, H2Error::PROTOCOL_ERROR);
 }
 
 std::string Http2Connection::handle_settings(const H2Frame& frame) {
@@ -609,6 +632,14 @@ std::string Http2Connection::dispatch_request(H2Stream& stream) {
         auto refused = HttpResponse::make_error(405, "CONNECT is not supported");
         refused.headers["Allow"] = "GET, HEAD, POST, PUT, DELETE, OPTIONS, PATCH";
         return queue_response(stream, refused);
+    }
+
+    // A content-length that disagrees with the DATA received is malformed
+    // (RFC 9113 Section 8.1.1); acting on it invites request smuggling upstream
+    if (!content_length_matches(stream.request)) {
+        const uint32_t id = stream.id;
+        streams_.erase(id);
+        return build_rst_stream(id, H2Error::PROTOCOL_ERROR);
     }
 
     auto response = handler_(stream.request);

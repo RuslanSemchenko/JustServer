@@ -139,7 +139,7 @@ static constexpr std::array<HuffmanEntry, 257> HUFFMAN_TABLE = {{
     {0x79, 7},        // 120 'x'
     {0x7a, 7},        // 121 'y'
     {0x7b, 7},        // 122 'z'
-    {0x7fffe, 19},    // 123 '{'
+    {0x7ffe, 15},    // 123 '{'
     {0x7fc, 11},      // 124 '|'
     {0x3ffd, 14},     // 125 '}'
     {0x1ffd, 13},     // 126 '~'
@@ -323,6 +323,7 @@ struct HuffmanTrieNode {
 // This brings typical-case decoding from O(n*256) down to O(n).
 
 static constexpr int HUFF_LOOKUP_BITS = 10;
+static constexpr int MAX_HUFFMAN_CODE_BITS = 30;
 static constexpr int HUFF_LOOKUP_SIZE = 1 << HUFF_LOOKUP_BITS; // 1024
 
 struct HuffLookupEntry {
@@ -338,7 +339,7 @@ struct HuffLongCode {
 
 struct HuffmanLookup {
     HuffLookupEntry fast_table[HUFF_LOOKUP_SIZE]{};
-    HuffLongCode long_codes[160]{}; // Codes > 10 bits (upper bound ~140 entries)
+    HuffLongCode long_codes[256]{}; // Codes > 10 bits (at most one per octet value)
     size_t long_code_count = 0;
 
     HuffmanLookup() {
@@ -364,7 +365,7 @@ struct HuffmanLookup {
                     }
                 }
             } else {
-                if (long_code_count < 160) {
+                if (long_code_count < std::size(long_codes)) {
                     long_codes[long_code_count++] = {
                         h.code, h.bits, static_cast<uint8_t>(sym),
                     };
@@ -431,6 +432,9 @@ static std::optional<std::string> huffman_decode(std::span<const uint8_t> data, 
             }
 
             if (!found) {
+                // The next code may continue in the following octet: the longest
+                // code is 30 bits, so only give up once that many are buffered
+                if (i + 1 < encoded_len && bits < MAX_HUFFMAN_CODE_BITS) break;
                 if (bits <= 7) {
                     uint32_t padding = static_cast<uint32_t>(acc & ((1ULL << bits) - 1));
                     uint32_t expected = static_cast<uint32_t>((1ULL << bits) - 1);

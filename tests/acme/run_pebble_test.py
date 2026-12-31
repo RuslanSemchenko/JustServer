@@ -155,6 +155,7 @@ acme_account_key_secret = test-only-secret
 def issuing_roots(work):
     """Pebble generates a new issuing root on every start."""
     api = ssl.create_default_context(cafile=os.path.join(work, "ca.pem"))
+    api.minimum_version = ssl.TLSVersion.TLSv1_2
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                          urllib.request.HTTPSHandler(context=api))
     url = f"https://127.0.0.1:{PORTS['management']}/roots/0"
@@ -165,6 +166,7 @@ def issuing_roots(work):
 def fetch(root_pem, domain):
     """GET / over TLS, verifying the whole chain and the name."""
     context = ssl.create_default_context(cadata=root_pem)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3  # all the server offers
     with socket.create_connection(("127.0.0.1", PORTS["server"]), timeout=10) as raw:
         with context.wrap_socket(raw, server_hostname=domain) as tls:
             certificate = tls.getpeercert()

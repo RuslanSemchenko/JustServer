@@ -20,6 +20,7 @@ All notable changes to JustServer are recorded here. This project follows [Keep 
 
 ### Fixed
 
+- The WAF answered 403 to any request body with a line break, which included multi-line form fields, formatted JSON and every `multipart/form-data` upload. The CRLF injection rule now applies to the path and query only.
 - HTTP/2 was unusable with common clients: HPACK Huffman decoding rejected codes crossing an octet boundary, had a wrong code for `{` and dropped part of the long codes.
 - HTTP/2 requests whose `content-length` disagrees with the DATA received, and streams that depend on themselves, are reset.
 - ACME requests rejected with `badNonce` are signed again with a fresh nonce instead of failing the order.

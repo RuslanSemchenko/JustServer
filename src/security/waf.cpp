@@ -183,6 +183,9 @@ WAF::WAF() {
     re2::RE2::Options opts;
     opts.set_case_sensitive(false);
     opts.set_log_errors(false);
+    // A body has line breaks: `.` must cross them, or splitting a payload over
+    // two lines would hide it from patterns such as `select ... from`
+    opts.set_dot_nl(true);
     opts.set_max_mem(1 << 20); // 1 MB per pattern
 
     // XSS: HTML event handlers (covers all on* attributes)
@@ -310,6 +313,7 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
     // req.path and req.query_string independently.
     auto normalized_path = PayloadNormalizer::normalize(req.path);
     v.score += scan_payload(normalized_path, v);
+    v.score += check_protocol_attack(normalized_path, v);
     if (v.score >= BLOCK_THRESHOLD) {
         v.blocked = true;
         v.status_code = 403;
@@ -320,6 +324,7 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
     if (!req.query_string.empty()) {
         auto normalized_qs = PayloadNormalizer::normalize(req.query_string);
         v.score += scan_payload(normalized_qs, v);
+        v.score += check_protocol_attack(normalized_qs, v);
         if (v.score >= BLOCK_THRESHOLD) {
             v.blocked = true;
             v.status_code = 403;
@@ -357,7 +362,8 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
             return v;
         }
 
-        // Normalize and scan body
+        // Normalize and scan body. Line breaks are ordinary content here (text
+        // areas, JSON, multipart), so the CRLF injection rule is not applied.
         auto normalized_body = PayloadNormalizer::normalize(body_to_scan);
         v.score += scan_payload(normalized_body, v);
         if (v.score >= BLOCK_THRESHOLD) {
@@ -399,7 +405,6 @@ int WAF::scan_payload(std::string_view data, Verdict& v) const {
     score += check_sqli(data, v);
     score += check_rce(data, v);
     score += check_path_traversal(data, v);
-    score += check_protocol_attack(data, v);
     return score;
 }
 

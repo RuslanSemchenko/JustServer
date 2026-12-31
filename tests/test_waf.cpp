@@ -207,6 +207,39 @@ TEST(waf_body_at_inspection_limit_is_scanned) {
     return true;
 }
 
+TEST(waf_allows_line_breaks_in_body) {
+    WAF waf;
+    auto req = make_req("/api/comment");
+    req.method = HttpMethod::POST;
+    req.method_str = "POST";
+    for (const char* body : {"first line\nsecond line", "{\r\n  \"a\": 1\r\n}",
+                             "comment=hello%0D%0Aworld",
+                             "--b\r\nContent-Disposition: form-data; name=\"f\"; "
+                             "filename=\"a.txt\"\r\n\r\nhello\r\n--b--\r\n"}) {
+        req.body = body;
+        ASSERT_FALSE(waf.inspect(req).blocked);
+    }
+    return true;
+}
+
+TEST(waf_blocks_sqli_split_over_lines) {
+    WAF waf;
+    auto req = make_req("/api/search");
+    req.method = HttpMethod::POST;
+    req.method_str = "POST";
+    req.body = "q=select name,\npassword\nfrom users";
+    ASSERT_TRUE(waf.inspect(req).blocked);
+    return true;
+}
+
+TEST(waf_blocks_crlf_in_query) {
+    WAF waf;
+    auto req = make_req("/search");
+    req.query_string = "q=a%0d%0aSet-Cookie:x";
+    ASSERT_TRUE(waf.inspect(req).blocked);
+    return true;
+}
+
 // ===== Normalization tests =====
 
 TEST(normalizer_recursive_url_decode) {

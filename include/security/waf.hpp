@@ -70,7 +70,8 @@ private:
     int check_protocol_attack(std::string_view data, Verdict& v) const;
     static int check_headers(const HttpRequest& req, Verdict& v);
 
-    // Scan a normalized payload through all attack patterns
+    // Scan a normalized payload through the content patterns. CRLF injection is
+    // checked separately because it only applies to the request line
     int scan_payload(std::string_view data, Verdict& v) const;
 
     // RE2 compiled patterns (owned pointers)

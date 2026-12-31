@@ -420,6 +420,11 @@ private:
 
     void bulk_memory() {
         const uint32_t operation = immediate();
+        if (operation <= 7) { // iNN.trunc_sat_fMM
+            pop((operation & 2u) != 0 ? ValueType::F64 : ValueType::F32);
+            push(operation < 4 ? ValueType::I32 : ValueType::I64);
+            return;
+        }
         if (operation != 10 && operation != 11) {
             reject("unsupported opcode");
             return;

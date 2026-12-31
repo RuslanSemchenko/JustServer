@@ -8,6 +8,7 @@
 #include <optional>
 #include <functional>
 #include <chrono>
+#include <expected>
 #include <mutex>
 #include <unordered_map>
 
@@ -77,9 +78,10 @@ private:
                                  const std::string& authorization_url);
     bool finalize_order(const std::string& domain);
     bool download_certificate(const std::string& domain);
-    std::optional<HttpClientResponse> signed_post(const std::string& url,
-                                                   std::string_view payload);
-    bool refresh_nonce();
+    // The error says what stopped the request; an HTTP error status is not one
+    std::expected<HttpClientResponse, std::string> signed_post(const std::string& url,
+                                                               std::string_view payload);
+    std::expected<void, std::string> refresh_nonce();
     bool wait_for_authorization(const std::string& domain,
                                 const std::string& authorization_url);
     bool wait_for_order(const std::string& domain, std::string_view expected_status);

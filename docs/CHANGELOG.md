@@ -6,11 +6,22 @@ All notable changes to JustServer are recorded here. This project follows [Keep 
 
 ### Added
 
+- WebAssembly floating-point instructions, number conversions and saturating truncation, so plugins using `float` or `double` load and run.
 - `acme_ca_file` to trust a private ACME CA and `acme_http_port` for an HTTP-01 listener behind a port forward.
 - ACME integration test against Pebble (`tests/acme/run_pebble_test.py`, `ACME` workflow).
+- HTTP/2 conformance run with h2spec (`scripts/h2spec.sh`, `h2spec` workflow).
+- Reverse proxy end-to-end test with live backends (`tests/proxy/run_proxy_test.py`, `Proxy` workflow).
+- The differential WebAssembly fuzzer runs in CI (`WASM differential fuzz` workflow).
+- WebAssembly function bodies are type-checked when a module is loaded; spec testsuite runner and a differential fuzzer against Wasmtime.
+
+### Changed
+
+- Building the server needs libstdc++ from GCC 12 or newer. The ACME client reports request errors with `std::expected`, so a signing or nonce failure is logged with its own cause.
 
 ### Fixed
 
+- HTTP/2 was unusable with common clients: HPACK Huffman decoding rejected codes crossing an octet boundary, had a wrong code for `{` and dropped part of the long codes.
+- HTTP/2 requests whose `content-length` disagrees with the DATA received, and streams that depend on themselves, are reset.
 - ACME requests rejected with `badNonce` are signed again with a fresh nonce instead of failing the order.
 
 ## [0.0.1] - 2026-12-23

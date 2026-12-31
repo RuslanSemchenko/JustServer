@@ -1,0 +1,30 @@
+name: Proxy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  proxy:
+    name: Reverse proxy against live backends
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Build JustServer
+        run: |
+          cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Debug -DSANITIZE=ON
+          cmake --build build --target justserver --parallel "$(nproc)"
+
+      - name: Run the proxy test
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: python3 -I tests/proxy/run_proxy_test.py build/justserver

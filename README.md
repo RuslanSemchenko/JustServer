@@ -119,7 +119,7 @@ The JWT, compression, upstream pool, microcache, tracing and anti-bot options ar
 - Configurable issuer and audience requirements
 
 ### Reverse Proxy & Load Balancer
-- Multi-backend HTTP proxy with retry, timeout, health checks
+- Multi-backend HTTP proxy with timeouts and one retry of a stale pooled connection. Upstream groups have no health checks or failover yet: an unreachable member answers 502 for its share of requests
 - **Round-Robin**, **Least-Connections**, **EWMA** (fastest-right-now), **Consistent Hashing** (session affinity)
 - Hop-by-hop header stripping, X-Forwarded-For injection
 
@@ -150,10 +150,11 @@ The JWT, compression, upstream pool, microcache, tracing and anti-bot options ar
 - Every hook call starts from the module's initial memory and globals; use `kv_set` to keep state
 - Each plugin is loaded once per CPU (at most 8) so workers do not queue on it; a plugin that fails to load stops the server
 - `env`/`justserver` host imports for request/response data, logging, and the shared key-value store
-- Supports integer arithmetic, locals, function calls, structured control flow, and integer/float linear-memory loads and stores
+- Supports integer and floating-point arithmetic with all number conversions, locals, function calls, structured control flow, and integer/float linear-memory loads and stores
 - Host string reads use `(output_ptr, capacity) -> byte_length`; string writes use `(ptr, byte_length)`. Header operations take `(name_ptr, name_length, value_ptr, value_length)`.
+- NaN results of floating-point arithmetic are always the canonical NaN
 - Module-defined globals, one funcref table with `call_indirect`, sign extension, `memory.copy` and `memory.fill` are supported
-- WASI, imported globals/tables/memory, start functions, floating-point arithmetic, most integer conversions, passive segments and SIMD are not supported
+- WASI, imported globals/tables/memory, start functions, passive segments and SIMD are not supported
 
 Plugins are disabled by default. Configure `wasm_enabled = true`,
 `wasm_plugin_dir`, `wasm_max_memory_mb`, and `wasm_timeout_ms` in
@@ -216,6 +217,7 @@ Plugins are disabled by default. Configure `wasm_enabled = true`,
 ### Requirements
 - Linux (kernel 5.10+ for io_uring)
 - [Clang 23](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.0) (zero warnings policy: `-Wall -Wextra -Wpedantic -Werror`)
+- libstdc++ from GCC 12 or newer (`<expected>`)
 - CMake 3.20+
 - OpenSSL 3.x, zlib, RE2, liburing, Brotli, Zstd, libmaxminddb, GnuTLS, ngtcp2 (with `ngtcp2_crypto_gnutls`), nghttp3; CI builds ngtcp2 1.9.1 and nghttp3 1.9.0 from source
 
@@ -346,7 +348,9 @@ Seed corpora live in `fuzz/corpus/<target>/` and dictionaries in `fuzz/<target>.
 
 `fuzz_wasm_diff` compares the WebAssembly interpreter with Wasmtime on
 generated programs. It is built only when the Wasmtime C API is supplied:
-`-DWASMTIME_DIR=/path/to/wasmtime-<version>-x86_64-linux-c-api`.
+`-DWASMTIME_DIR=/path/to/wasmtime-<version>-x86_64-linux-c-api`. The
+`WASM differential fuzz` workflow runs it on changes to the interpreter and
+weekly.
 
 ### Performance regression check
 

@@ -10,6 +10,8 @@
 
 #include "plugins/wasm_interpreter.hpp"
 
+#include <bit>
+#include <limits>
 #include <wasm.h>
 #include <wasmtime.h>
 
@@ -104,6 +106,93 @@ private:
         }
     }
 
+    void float_constant(Bytes& out, bool wide) {
+        static constexpr double values[] = {
+            0.0, -0.0, 0.5, -0.5, 1.5, 2.5, -1.0, -2.5, 3.0e9, -3.0e9, 4294967295.0,
+            4294967296.0, 2147483647.0, 2147483648.0, -2147483649.0, 9223372036854775807.0,
+            18446744073709551615.0, -9223372036854777856.0, 1e300, -1e-300,
+            std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+            std::numeric_limits<double>::quiet_NaN()};
+        const double value = values[next() % std::size(values)];
+        uint64_t bits = wide ? std::bit_cast<uint64_t>(value)
+                             : std::bit_cast<uint32_t>(static_cast<float>(value));
+        out.push_back(wide ? 0x44 : 0x43);
+        for (int i = 0; i < (wide ? 8 : 4); ++i, bits >>= 8) {
+            out.push_back(static_cast<uint8_t>(bits));
+        }
+    }
+
+    // A float of either width, built from integers so that the program stays
+    // observable through its i32 result.
+    void floating(Bytes& out, bool wide, int depth) {
+        const uint8_t pick = depth > 5 || pos_ >= size_ || budget_-- <= 0 ? 0 : next() % 6;
+        ++depth;
+        switch (pick) {
+            case 1: { // convert an integer
+                const bool from_wide = next() % 2 != 0;
+                expression(out, from_wide ? I64 : I32, depth);
+                out.push_back((wide ? 0xb7 : 0xb2) + (from_wide ? 2 : 0) + next() % 2);
+                return;
+            }
+            case 2: // unary: abs neg ceil floor trunc nearest sqrt
+                floating(out, wide, depth);
+                out.push_back((wide ? 0x99 : 0x8b) + next() % 7);
+                return;
+            case 3:
+            case 4: // add sub mul div min max copysign
+                if (next() % 3 == 0) { // special values: signed zeros, NaN, infinities
+                    float_constant(out, wide);
+                    float_constant(out, wide);
+                } else {
+                    floating(out, wide, depth);
+                    floating(out, wide, depth);
+                }
+                out.push_back((wide ? 0xa0 : 0x92) + next() % 7);
+                return;
+            case 5: // demote / promote
+                floating(out, !wide, depth);
+                out.push_back(wide ? 0xbb : 0xb6);
+                return;
+            default: // any bit pattern, plus the values rounding rules care about
+                if (next() % 2) float_constant(out, wide);
+                else {
+                    constant(out, wide ? I64 : I32);
+                    out.push_back(wide ? 0xbf : 0xbe);
+                }
+                return;
+        }
+    }
+
+    // An integer of the given type obtained from floats.
+    void from_floating(Bytes& out, uint8_t type, int depth) {
+        const bool wide = type == I64;
+        const bool source_wide = next() % 2 != 0;
+        floating(out, source_wide, depth);
+        switch (next() % 4) {
+            case 0: // reinterpret needs a float of the same width
+                if (wide == source_wide) {
+                    out.push_back(wide ? 0xbd : 0xbc);
+                    return;
+                }
+                if (source_wide) { // the sign and exponent live in the high half
+                    put(out, {0xbd, 0x42, 32, 0x88, 0xa7});
+                    return;
+                }
+                break;
+            case 1: // compare
+                floating(out, source_wide, depth);
+                out.push_back((source_wide ? 0x61 : 0x5b) + next() % 6);
+                if (wide) out.push_back(0xad);
+                return;
+            case 2: // trapping truncation
+                out.push_back((wide ? 0xae : 0xa8) + (source_wide ? 2 : 0) + next() % 2);
+                return;
+            default: break;
+        }
+        // saturating truncation
+        put(out, {0xfc, static_cast<uint8_t>((wide ? 4 : 0) + (source_wide ? 2 : 0) + next() % 2)});
+    }
+
     uint8_t local_of(uint8_t type) {
         return type == I32 ? next() % PARAMS_AND_I32_LOCALS
                            : PARAMS_AND_I32_LOCALS + next() % 2;
@@ -113,7 +202,9 @@ private:
         if (depth > 5 || pos_ >= size_ || budget_-- <= 0) return constant(out, type);
         const bool wide = type == I64;
         ++depth;
-        switch (next() % 16) {
+        switch (next() % 18) {
+            case 16:
+            case 17: return from_floating(out, type, depth);
             case 0: return constant(out, type);
             case 1: put(out, {0x20, local_of(type)}); return;
             case 2: put(out, {0x23, static_cast<uint8_t>(wide)}); return;
@@ -324,7 +415,13 @@ Bytes generate(const uint8_t* data, size_t size) {
 }
 
 wasm_engine_t* engine() {
-    static wasm_engine_t* instance = wasm_engine_new();
+    // Which NaN an operation returns is left open by the specification; make
+    // the reference pick the canonical one, as this interpreter does.
+    static wasm_engine_t* instance = [] {
+        wasm_config_t* config = wasm_config_new();
+        wasmtime_config_cranelift_nan_canonicalization_set(config, true);
+        return wasm_engine_new_with_config(config);
+    }();
     return instance;
 }
 

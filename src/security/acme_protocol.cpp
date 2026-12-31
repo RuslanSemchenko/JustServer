@@ -110,48 +110,42 @@ std::optional<std::string> absolute_url(std::string_view base, std::string_view 
 
 } // namespace acme_detail
 
-bool AcmeClient::refresh_nonce() {
-    if (new_nonce_url_.empty()) {
-        LOG_ERROR("ACME: directory did not provide newNonce");
-        return false;
-    }
+std::expected<void, std::string> AcmeClient::refresh_nonce() {
+    if (new_nonce_url_.empty()) return std::unexpected("directory did not provide newNonce");
     auto response = http_client_.head(new_nonce_url_);
     if (!response) {
-        LOG_ERROR("ACME: nonce request failed: " + http_client_.last_error());
-        return false;
+        return std::unexpected("nonce request failed: " + http_client_.last_error());
     }
     if (response->status < 200 || response->status >= 400) {
-        LOG_ERROR("ACME: nonce request failed: " + acme_error(*response));
-        return false;
+        return std::unexpected("nonce request failed: " + acme_error(*response));
     }
     nonce_ = response->header("Replay-Nonce");
-    if (nonce_.empty()) {
-        LOG_ERROR("ACME: nonce response is missing Replay-Nonce");
-        return false;
-    }
-    return true;
+    if (nonce_.empty()) return std::unexpected("nonce response is missing Replay-Nonce");
+    return {};
 }
 
-std::optional<HttpClientResponse> AcmeClient::signed_post(const std::string& url,
-                                                           std::string_view payload) {
+std::expected<HttpClientResponse, std::string> AcmeClient::signed_post(const std::string& url,
+                                                                       std::string_view payload) {
     // A CA may reject any nonce; the request is then signed again with the fresh
     // one from the error response (RFC 8555 Section 6.5)
     for (int attempt = 0;; ++attempt) {
-        if (nonce_.empty() && !refresh_nonce()) return std::nullopt;
-        auto jws = create_jws(std::string(payload), url, account_key_pem_, account_kid_, nonce_);
-        if (jws.empty()) {
-            LOG_ERROR("ACME: failed to sign request for " + url);
-            return std::nullopt;
+        if (nonce_.empty()) {
+            if (auto refreshed = refresh_nonce(); !refreshed) {
+                return std::unexpected(std::move(refreshed.error()));
+            }
         }
+        auto jws = create_jws(std::string(payload), url, account_key_pem_, account_kid_, nonce_);
+        if (jws.empty()) return std::unexpected("failed to sign request for " + url);
         nonce_.clear();
         auto response = http_client_.request("POST", url,
             {{"Content-Type", "application/jose+json"}}, jws);
         if (!response) {
-            LOG_ERROR("ACME: POST " + url + " failed: " + http_client_.last_error());
-            return std::nullopt;
+            return std::unexpected("POST " + url + " failed: " + http_client_.last_error());
         }
         nonce_ = response->header("Replay-Nonce");
-        if (attempt >= MAX_BAD_NONCE_RETRIES || !is_bad_nonce(*response)) return response;
+        if (attempt >= MAX_BAD_NONCE_RETRIES || !is_bad_nonce(*response)) {
+            return std::move(*response);
+        }
     }
 }
 
@@ -183,7 +177,12 @@ bool AcmeClient::register_account() {
         return false;
     }
     nonce_ = directory_response->header("Replay-Nonce");
-    if (nonce_.empty() && !refresh_nonce()) return false;
+    if (nonce_.empty()) {
+        if (auto refreshed = refresh_nonce(); !refreshed) {
+            LOG_ERROR("ACME: " + refreshed.error());
+            return false;
+        }
+    }
 
     std::string payload = "{\"termsOfServiceAgreed\":true";
     if (!config_.email.empty()) {
@@ -193,7 +192,7 @@ bool AcmeClient::register_account() {
     auto response = signed_post(new_account_url_, payload);
     if (!response || (response->status != 200 && response->status != 201)) {
         LOG_ERROR("ACME: account registration failed: " +
-                  (response ? acme_error(*response) : http_client_.last_error()));
+                  (response ? acme_error(*response) : response.error()));
         return false;
     }
     account_kid_ = response->header("Location");
@@ -230,7 +229,7 @@ bool AcmeClient::create_order(const std::string& domain) {
     auto response = signed_post(new_order_url_, payload);
     if (!response || (response->status != 200 && response->status != 201)) {
         LOG_ERROR("ACME: order creation failed: " +
-                  (response ? acme_error(*response) : http_client_.last_error()));
+                  (response ? acme_error(*response) : response.error()));
         return false;
     }
     auto order = JsonParser(response->body).parse();
@@ -266,7 +265,7 @@ bool AcmeClient::create_order(const std::string& domain) {
         auto auth_response = signed_post(*authorization_url, "");
         if (!auth_response || !successful_status(*auth_response)) {
             LOG_ERROR("ACME: authorization fetch failed: " +
-                      (auth_response ? acme_error(*auth_response) : http_client_.last_error()));
+                      (auth_response ? acme_error(*auth_response) : auth_response.error()));
             return false;
         }
         auto authorization = JsonParser(auth_response->body).parse();
@@ -342,7 +341,7 @@ bool AcmeClient::solve_http01_challenge(const std::string& domain, const std::st
         std::lock_guard lock(challenges_mutex_);
         active_challenges_.erase(token);
         LOG_ERROR("ACME: challenge acknowledgement failed: " +
-                  (response ? acme_error(*response) : http_client_.last_error()));
+                  (response ? acme_error(*response) : response.error()));
         return false;
     }
     bool valid = wait_for_authorization(domain, authorization_url);
@@ -360,7 +359,7 @@ bool AcmeClient::wait_for_authorization(const std::string& domain,
         auto response = signed_post(authorization_url, "");
         if (!response || !successful_status(*response)) {
             LOG_ERROR("ACME: authorization polling failed for " + domain + ": " +
-                      (response ? acme_error(*response) : http_client_.last_error()));
+                      (response ? acme_error(*response) : response.error()));
             return false;
         }
         auto authorization = JsonParser(response->body).parse();
@@ -391,7 +390,7 @@ bool AcmeClient::finalize_order(const std::string& domain) {
     auto response = signed_post(current_finalize_url_, payload);
     if (!response || !successful_status(*response)) {
         LOG_ERROR("ACME: order finalization failed for " + domain + ": " +
-                  (response ? acme_error(*response) : http_client_.last_error()));
+                  (response ? acme_error(*response) : response.error()));
         return false;
     }
     auto order = JsonParser(response->body).parse();
@@ -410,7 +409,7 @@ bool AcmeClient::wait_for_order(const std::string& domain, std::string_view expe
         auto response = signed_post(current_order_url_, "");
         if (!response || !successful_status(*response)) {
             LOG_ERROR("ACME: order polling failed for " + domain + ": " +
-                      (response ? acme_error(*response) : http_client_.last_error()));
+                      (response ? acme_error(*response) : response.error()));
             return false;
         }
         auto order = JsonParser(response->body).parse();
@@ -446,7 +445,7 @@ bool AcmeClient::download_certificate(const std::string& domain) {
     auto response = signed_post(current_certificate_url_, "");
     if (!response || !successful_status(*response)) {
         LOG_ERROR("ACME: certificate download failed for " + domain + ": " +
-                  (response ? acme_error(*response) : http_client_.last_error()));
+                  (response ? acme_error(*response) : response.error()));
         return false;
     }
     BIO* cert_bio = BIO_new_mem_buf(response->body.data(),

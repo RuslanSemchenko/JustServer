@@ -58,6 +58,17 @@ struct Value {
     double as_f64() const { return std::bit_cast<double>(bits); }
 };
 
+// Floating-point and conversion instructions; see wasm_numeric.cpp.
+struct NumericShape {
+    ValueType operand;
+    bool binary;
+};
+std::optional<NumericShape> float_shape(uint8_t opcode);
+// `b` is ignored by unary instructions. Empty means the instruction traps.
+std::optional<Value> float_operation(uint8_t opcode, const Value& a, const Value& b);
+// The 0xfc 0..7 family, which clamps instead of trapping.
+Value saturating_truncation(uint32_t operation, const Value& value);
+
 struct FunctionType {
     std::vector<ValueType> params;
     std::vector<ValueType> results;

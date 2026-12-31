@@ -283,6 +283,7 @@ set(JS_CORE_SOURCES
     src/plugins/wasm_interpreter.cpp
     src/plugins/wasm_decoder.cpp
     src/plugins/wasm_validator.cpp
+    src/plugins/wasm_numeric.cpp
     src/plugins/wasm_exec.cpp
     src/plugins/wasm_host.cpp
     src/plugins/wasm_plugin.cpp
@@ -518,6 +519,7 @@ if(BUILD_FUZZ)
         src/plugins/wasm_interpreter.cpp
         src/plugins/wasm_decoder.cpp
         src/plugins/wasm_validator.cpp
+        src/plugins/wasm_numeric.cpp
         src/plugins/wasm_exec.cpp
         src/plugins/wasm_host.cpp
         src/plugins/wasm_plugin.cpp
@@ -536,6 +538,7 @@ if(BUILD_FUZZ)
             src/plugins/wasm_interpreter.cpp
             src/plugins/wasm_decoder.cpp
             src/plugins/wasm_validator.cpp
+            src/plugins/wasm_numeric.cpp
             src/plugins/wasm_exec.cpp
             src/plugins/wasm_host.cpp
             src/core/logger.cpp

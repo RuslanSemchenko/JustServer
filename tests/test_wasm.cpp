@@ -1,6 +1,7 @@
 #include "plugins/wasm_interpreter.hpp"
 #include "wasm_plugin_fixtures.hpp"
 
+#include <limits>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -550,10 +551,31 @@ void run_wasm_tests() {
     // instruction.
     {
         js::WasmInterpreter runtime;
-        auto module = module_with_function({0xfc, 0x00, 0x41, 0, 0x0b});
+        auto module = module_with_function({0xfc, 0x08, 0x00, 0x00, 0x0b}); // memory.init
         assert(!runtime.load_module_bytes(module.data(), module.size()));
         assert(runtime.last_error().find("unsupported or malformed instruction") !=
                std::string::npos);
+    }
+
+    // Floating-point instructions and conversions.
+    {
+        const auto run = [](const std::vector<uint8_t>& code) {
+            js::WasmInterpreter runtime;
+            auto module = module_with_function(code);
+            assert(runtime.load_module_bytes(module.data(), module.size()));
+            return runtime.call_function("main");
+        };
+        // (1.5 + 2.25) * 4 = 15
+        assert(run({0x43, 0, 0, 0xc0, 0x3f, 0x43, 0, 0, 0x10, 0x40, 0x92,
+                    0x43, 0, 0, 0x80, 0x40, 0x94, 0xa8, 0x0b}) == 15);
+        // f32.nearest rounds ties to even
+        assert(run({0x43, 0, 0, 0x20, 0x40, 0x90, 0xa8, 0x0b}) == 2);
+        // min(+0, -0) is -0
+        assert(run({0x43, 0, 0, 0, 0, 0x43, 0, 0, 0, 0x80, 0x96, 0xbc, 0x0b}) ==
+               std::numeric_limits<int32_t>::min());
+        // Converting NaN traps, the saturating form gives zero
+        assert(!run({0x43, 0, 0, 0xc0, 0x7f, 0xa8, 0x0b}));
+        assert(run({0x43, 0, 0, 0xc0, 0x7f, 0xfc, 0x00, 0x0b}) == 0);
     }
 
     // Modules produced by a real compiler, not hand-written bytes.

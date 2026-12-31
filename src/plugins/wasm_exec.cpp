@@ -791,7 +791,17 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                 Value destination;
                 Value source;
                 Value length;
-                if (!code.u32(operation) || (operation != 10 && operation != 11) ||
+                if (!code.u32(operation)) {
+                    fail("invalid bulk memory operation");
+                    return std::nullopt;
+                }
+                if (operation <= 7) {
+                    const ValueType from = (operation & 2u) ? ValueType::F64 : ValueType::F32;
+                    if (!pop(from, a) || !push(saturating_truncation(operation, a)))
+                        return std::nullopt;
+                    break;
+                }
+                if ((operation != 10 && operation != 11) ||
                     !code.byte(memory_index) || memory_index != 0 ||
                     (operation == 10 && (!code.byte(memory_index) || memory_index != 0)) ||
                     !has_memory || !pop(ValueType::I32, length) ||
@@ -825,6 +835,17 @@ std::optional<std::vector<Value>> WasmInterpreter::Impl::execute(
                 break;
             }
             default:
+                if (const auto shape = float_shape(opcode)) {
+                    if (shape->binary && !pop(shape->operand, b)) return std::nullopt;
+                    if (!pop(shape->operand, a)) return std::nullopt;
+                    const auto result = float_operation(opcode, a, b);
+                    if (!result) {
+                        fail("invalid conversion to integer");
+                        return std::nullopt;
+                    }
+                    if (!push(*result)) return std::nullopt;
+                    break;
+                }
                 {
                     static constexpr char kHex[] = "0123456789abcdef";
                     const std::string hex = {kHex[opcode >> 4], kHex[opcode & 0x0f]};

@@ -1,0 +1,39 @@
+name: h2spec
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  h2spec:
+    name: HTTP/2 conformance
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Download h2spec
+        env:
+          H2SPEC_URL: https://github.com/summerwind/h2spec/releases/download/v2.6.0/h2spec_linux_amd64.tar.gz
+          H2SPEC_SHA256: 157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/h2spec.tar.gz" "$H2SPEC_URL"
+          echo "$H2SPEC_SHA256  $RUNNER_TEMP/h2spec.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/h2spec.tar.gz" -C "$RUNNER_TEMP" h2spec
+
+      - name: Build JustServer
+        run: |
+          cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Debug -DSANITIZE=ON
+          cmake --build build --target justserver --parallel "$(nproc)"
+
+      - name: Run h2spec
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: scripts/h2spec.sh build/justserver "$RUNNER_TEMP/h2spec"

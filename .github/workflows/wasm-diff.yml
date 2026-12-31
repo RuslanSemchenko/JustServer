@@ -1,0 +1,65 @@
+name: WASM differential fuzz
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/plugins/**"
+      - "include/plugins/**"
+      - "fuzz/fuzz_wasm_diff.cpp"
+      - "CMakeLists.txt"
+      - ".github/workflows/wasm-diff.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/plugins/**"
+      - "include/plugins/**"
+      - "fuzz/fuzz_wasm_diff.cpp"
+      - "CMakeLists.txt"
+      - ".github/workflows/wasm-diff.yml"
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wasm-diff:
+    name: Interpreter against Wasmtime
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Fetch the Wasmtime C API
+        env:
+          WASMTIME: wasmtime-v38.0.3-x86_64-linux-c-api
+          SHA256: b72693d55d9916fa9bbecb5f88c20d3345bb697e1900d3323f0e6d1f65687616
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 3 -o wasmtime.tar.xz \
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v38.0.3/$WASMTIME.tar.xz"
+          echo "$SHA256  wasmtime.tar.xz" | sha256sum --check
+          tar -xJf wasmtime.tar.xz
+          mv "$WASMTIME" wasmtime
+
+      - name: Build the fuzzer
+        run: |
+          cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTS=OFF -DBUILD_FUZZ=ON -DWASMTIME_DIR="$RUNNER_TEMP/wasmtime"
+          cmake --build build-fuzz --target fuzz_wasm_diff --parallel "$(nproc)"
+
+      # -len_control=0 gives long programs from the start; with the default
+      # schedule some arithmetic mistakes are not reached in a short run.
+      - name: Fuzz
+        run: >-
+          ./build-fuzz/fuzz_wasm_diff -max_total_time=180 -len_control=0 -max_len=4096
+          -rss_limit_mb=2560 -timeout=25 -print_final_stats=1
+
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wasm-diff-crash
+          path: crash-*

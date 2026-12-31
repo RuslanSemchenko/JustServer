@@ -13,9 +13,10 @@ cmake -S "$SRC/justserver" -B build-cflite \
     -DFUZZ_SANITIZERS="${SANITIZER:-address}" \
     -DCMAKE_BUILD_RPATH='$ORIGIN/lib' \
     -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON
-cmake --build build-cflite --parallel "$(nproc)"
-
 targets=(http_parser http2 waf jwt fastcgi http3 wasm http_parser_diff websocket grpc proxy_protocol)
+# Build only these. base-builder ships an older libstdc++ than the server
+# needs (ACME uses <expected>, GCC 12), and nothing else is run here.
+cmake --build build-cflite --parallel "$(nproc)" --target "${targets[@]/#/fuzz_}"
 for target in "${targets[@]}"; do
     cp "build-cflite/fuzz_${target}" "$OUT/"
     corpus="$SRC/justserver/fuzz/corpus/${target}"

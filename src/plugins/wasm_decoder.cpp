@@ -69,8 +69,10 @@ bool skip_instruction_immediate(Reader& reader, uint8_t opcode) {
         case 0xa7: case 0xac: case 0xad:
         case 0xc0: case 0xc1: case 0xc2: case 0xc3: case 0xc4:
             return true;
-        case 0xfc: { // only memory.copy (10) and memory.fill (11)
-            if (!reader.u32(ignored) || (ignored != 10 && ignored != 11)) return false;
+        case 0xfc: { // saturating truncation (0..7), memory.copy (10), memory.fill (11)
+            if (!reader.u32(ignored)) return false;
+            if (ignored <= 7) return true;
+            if (ignored != 10 && ignored != 11) return false;
             uint8_t memory_index = 0;
             const int count = ignored == 10 ? 2 : 1;
             for (int i = 0; i < count; ++i) {

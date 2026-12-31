@@ -31,7 +31,7 @@ bool setgroups_failure_is_fatal(uid_t euid, gid_t egid, bool getgroups_ok,
     if (euid == 0) return true;          // Privileged: must be able to clear
     if (!getgroups_ok) return true;      // Cannot prove there is nothing to clear
     // Unprivileged: tolerable only when no supplementary group is held
-    return std::any_of(groups.begin(), groups.end(),
+    return std::ranges::any_of(groups,
                        [egid](gid_t g) { return g != egid; });
 }
 

@@ -121,7 +121,7 @@ void ReverseProxy::add_route(ProxyRoute route) {
     routes_.push_back(std::move(route));
 
     // Sort routes by prefix length (longest first) for matching
-    std::sort(routes_.begin(), routes_.end(), [](const ProxyRoute& a, const ProxyRoute& b) {
+    std::ranges::sort(routes_, [](const ProxyRoute& a, const ProxyRoute& b) {
         return a.prefix.size() > b.prefix.size();
     });
 
@@ -252,7 +252,7 @@ std::optional<HttpResponse> ReverseProxy::do_http_request(const HttpRequest& req
 namespace {
 
 bool has_ctl(std::string_view s) {
-    return std::any_of(s.begin(), s.end(), [](char c) {
+    return std::ranges::any_of(s, [](char c) {
         const auto u = static_cast<unsigned char>(c);
         return u == '\r' || u == '\n' || u == 0;
     });

@@ -196,9 +196,7 @@ ConsistentHashLB::ConsistentHashLB(std::vector<Backend>& backends, int vnodes_pe
     }
 
     // Sort ring by hash
-    std::sort(ring_.begin(), ring_.end(), [](const RingNode& a, const RingNode& b) {
-        return a.hash < b.hash;
-    });
+    std::ranges::sort(ring_, {}, &RingNode::hash);
 
     LOG_INFO("Consistent hash ring built: " + std::to_string(ring_.size()) +
              " vnodes for " + std::to_string(backends.size()) + " backends");
@@ -211,8 +209,7 @@ Backend* ConsistentHashLB::select(std::string_view key) {
     uint64_t h = hash(key);
 
     // Binary search for the first ring node >= h
-    auto it = std::lower_bound(ring_.begin(), ring_.end(), h,
-        [](const RingNode& node, uint64_t val) { return node.hash < val; });
+    auto it = std::ranges::lower_bound(ring_, h, {}, &RingNode::hash);
 
     // Wrap around
     if (it == ring_.end()) it = ring_.begin();

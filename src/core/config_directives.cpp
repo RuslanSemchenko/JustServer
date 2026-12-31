@@ -82,8 +82,8 @@ bool is_header_token(std::string_view value) {
 // "https://example.com" or "http://host:8080"; no path, no userinfo.
 bool is_valid_origin(std::string_view origin) {
     std::string_view rest;
-    if (origin.substr(0, 8) == "https://") rest = origin.substr(8);
-    else if (origin.substr(0, 7) == "http://") rest = origin.substr(7);
+    if (origin.starts_with("https://")) rest = origin.substr(8);
+    else if (origin.starts_with("http://")) rest = origin.substr(7);
     else return false;
     if (rest.empty() || rest.size() > MAX_HOST_NAME_LENGTH + 6) return false;
     const auto colon = rest.rfind(':');
@@ -106,10 +106,10 @@ bool is_valid_origin(std::string_view origin) {
 bool apply_cors_directive(CorsConfig& cors, const Directive& directive,
                           const std::string& where, std::vector<std::string>& errors) {
     const auto& key = directive.key;
-    if (key.rfind("cors_", 0) != 0) return false;
+    if (!key.starts_with("cors_")) return false;
 
     std::string normalized = directive.args;
-    std::replace(normalized.begin(), normalized.end(), ',', ' ');
+    std::ranges::replace(normalized, ',', ' ');
     const auto items = split_ws(normalized);
 
     if (key == "cors_allow_origins") {
@@ -203,7 +203,7 @@ std::optional<RewriteRule> parse_rewrite(const std::vector<std::string>& args,
         error = "rewrite replacement contains control characters or whitespace";
         return std::nullopt;
     }
-    const bool absolute = repl.rfind("http://", 0) == 0 || repl.rfind("https://", 0) == 0;
+    const bool absolute = repl.starts_with("http://") || repl.starts_with("https://");
     if (!absolute && repl.front() != '/') {
         error = "rewrite replacement must start with '/' or http(s)://";
         return std::nullopt;
@@ -222,7 +222,7 @@ std::optional<RewriteRule> parse_rewrite(const std::vector<std::string>& args,
 
 bool is_valid_zone_name(std::string_view name) {
     if (name.empty() || name.size() > MAX_ZONE_NAME_LENGTH) return false;
-    return std::all_of(name.begin(), name.end(), [](unsigned char c) {
+    return std::ranges::all_of(name, [](unsigned char c) {
         return std::isalnum(c) || c == '_' || c == '-';
     });
 }
@@ -277,7 +277,7 @@ bool is_valid_server_name(std::string_view name) {
     if (name.empty() || name.size() > 253 || name.front() == '.' || name.front() == '-') {
         return false;
     }
-    return std::all_of(name.begin(), name.end(), [](unsigned char c) {
+    return std::ranges::all_of(name, [](unsigned char c) {
         return std::isalnum(c) || c == '-' || c == '.';
     });
 }
@@ -364,7 +364,7 @@ void apply_upstream(Config& config, std::string_view args_text) {
         fail("maximum number of upstream groups reached");
         return;
     }
-    if (std::any_of(config.upstreams.begin(), config.upstreams.end(), [&](const auto& upstream) {
+    if (std::ranges::any_of(config.upstreams, [&](const auto& upstream) {
             return upstream.name == args.front();
         })) {
         fail("duplicate name");
@@ -649,7 +649,7 @@ void apply_host_directive(VirtualHost& host, const Directive& directive,
         if (!directive.args.empty()) host.index_file = directive.args;
     } else if (directive.key == "server_name") {
         std::string normalized = directive.args;
-        std::replace(normalized.begin(), normalized.end(), ',', ' ');
+        std::ranges::replace(normalized, ',', ' ');
         for (const auto& name : split_ws(normalized)) {
             if (!is_valid_config_host_name(name)) {
                 LOG_WARN("Ignoring invalid server_name: " + name);

@@ -20,7 +20,7 @@ bool is_connection_specific_header(std::string_view name) {
 
 std::string to_lower_copy(std::string_view s) {
     std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(),
+    std::ranges::transform(out, out.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return out;
 }
@@ -112,7 +112,7 @@ std::string Http2Connection::process_buffer() {
             return output; // Need more data
         }
 
-        if (std::string_view(buffer_).substr(0, CLIENT_PREFACE.size()) != CLIENT_PREFACE) {
+        if (!std::string_view(buffer_).starts_with(CLIENT_PREFACE)) {
             LOG_WARN("HTTP/2: Invalid client connection preface");
             return build_goaway(H2Error::PROTOCOL_ERROR, "Invalid preface");
         }
@@ -295,7 +295,7 @@ std::string Http2Connection::poll_tunnels() {
     for (const auto& [id, stream] : streams_) {
         if (stream.tunnel && stream.on_tunnel_poll && !stream.response_done) ids.push_back(id);
     }
-    std::sort(ids.begin(), ids.end());
+    std::ranges::sort(ids);
 
     for (uint32_t id : ids) {
         auto it = streams_.find(id);
@@ -799,7 +799,7 @@ std::string Http2Connection::flush_all() {
     for (const auto& [id, stream] : streams_) {
         if (stream.response_queued && !stream.response_done) ids.push_back(id);
     }
-    std::sort(ids.begin(), ids.end());
+    std::ranges::sort(ids);
 
     std::string output;
     for (uint32_t id : ids) {

@@ -18,7 +18,7 @@ JwtValidator::JwtValidator(Config config) : config_(std::move(config)) {}
 std::optional<std::string_view> JwtValidator::extract_bearer_token(std::string_view auth_header) {
     constexpr std::string_view prefix = "Bearer ";
     if (auth_header.size() > prefix.size() &&
-        auth_header.substr(0, prefix.size()) == prefix) {
+        auth_header.starts_with(prefix)) {
         return auth_header.substr(prefix.size());
     }
     return std::nullopt;

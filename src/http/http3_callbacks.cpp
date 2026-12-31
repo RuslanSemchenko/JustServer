@@ -349,7 +349,7 @@ void Http3Connection::send_response(int64_t stream_id, const HttpResponse& resp)
     };
     for (const auto& [key, value] : resp.headers) {
         std::string lower_name = key;
-        std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(),
+        std::ranges::transform(lower_name, lower_name.begin(),
                        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
         if (lower_name.empty() || lower_name.front() == ':' || is_hop_by_hop(lower_name) ||
             (lower_name == "te" && value != "trailers"))

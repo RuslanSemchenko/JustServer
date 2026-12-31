@@ -285,7 +285,7 @@ Worker::FeedResult Worker::feed_request(Http1Connection& conn, std::string_view 
         const size_t take = std::min(preface.size() - conn.h2c_probe.size(), data.size());
         conn.h2c_probe.append(data.substr(0, take));
         const std::string_view rest = data.substr(take);
-        const bool matches = preface.substr(0, conn.h2c_probe.size()) == conn.h2c_probe;
+        const bool matches = preface.starts_with(conn.h2c_probe);
         if (matches && conn.h2c_probe.size() < preface.size()) return FeedResult::MORE;
 
         std::string replay = std::move(conn.h2c_probe);

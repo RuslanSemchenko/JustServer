@@ -602,7 +602,7 @@ H2TunnelOpen Worker::open_h2_proxy_tunnel(const HttpRequest& req, const Location
         const auto colon = line.find(':');
         if (colon == std::string_view::npos) continue;
         std::string name(line.substr(0, colon));
-        std::transform(name.begin(), name.end(), name.begin(),
+        std::ranges::transform(name, name.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         auto value = line.substr(colon + 1);
         while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);

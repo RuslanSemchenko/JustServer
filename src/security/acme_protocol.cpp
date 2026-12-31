@@ -285,7 +285,7 @@ bool AcmeClient::create_order(const std::string& domain) {
         const auto* identifier_value = identifier ? identifier->get("value") : nullptr;
         auto authorization_domain = identifier_value ? identifier_value->string() : std::string{};
         if (!valid_domain(authorization_domain) ||
-            std::find(config_.domains.begin(), config_.domains.end(), authorization_domain) ==
+            std::ranges::find(config_.domains, authorization_domain) ==
                 config_.domains.end()) {
             LOG_ERROR("ACME: authorization returned an unexpected domain");
             return false;
@@ -304,7 +304,7 @@ bool AcmeClient::create_order(const std::string& domain) {
             if (!token_value || !url_value) continue;
             auto token = token_value->string();
             if (token.empty() || token.size() > 256 ||
-                !std::all_of(token.begin(), token.end(), [](unsigned char ch) {
+                !std::ranges::all_of(token, [](unsigned char ch) {
                     return std::isalnum(ch) || ch == '-' || ch == '_';
                 })) {
                 LOG_ERROR("ACME: challenge has an invalid token");

@@ -73,7 +73,7 @@ bool is_loopback_v4(const in_addr& addr) {
 
 std::optional<AdminListenAddress> parse_admin_listen(std::string_view value) {
     AdminListenAddress result;
-    if (value.size() > 5 && value.substr(0, 5) == "unix:") {
+    if (value.size() > 5 && value.starts_with("unix:")) {
         auto path = value.substr(5);
         sockaddr_un probe{};
         if (path.empty() || path.front() != '/' || path.size() >= sizeof(probe.sun_path)) {

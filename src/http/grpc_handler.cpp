@@ -15,7 +15,7 @@ constexpr std::string_view HEALTH_SERVICE = "grpc.health.v1.Health";
 
 std::string to_lower_copy(std::string_view s) {
     std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(),
+    std::ranges::transform(out, out.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return out;
 }

@@ -149,7 +149,7 @@ std::vector<std::string> split_ws(std::string_view value) {
 
 std::string to_lower_copy(std::string_view value) {
     std::string result(value);
-    std::transform(result.begin(), result.end(), result.begin(),
+    std::ranges::transform(result, result.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return result;
 }

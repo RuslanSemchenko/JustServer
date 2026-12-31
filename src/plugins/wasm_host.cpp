@@ -1,5 +1,6 @@
 #include "wasm_internal.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -121,7 +122,7 @@ bool WasmInterpreter::Impl::supported_host_import(std::string_view name) {
         std::string_view{"log_error"}, std::string_view{"kv_get"},
         std::string_view{"kv_set"},
     };
-    return std::find(names.begin(), names.end(), name) != names.end();
+    return std::ranges::find(names, name) != names.end();
 }
 
 bool WasmInterpreter::Impl::valid_host_import_type(std::string_view name,
@@ -147,7 +148,7 @@ bool WasmInterpreter::Impl::valid_host_import_type(std::string_view name,
         type.results.size() != static_cast<size_t>(returns_length)) {
         return false;
     }
-    return std::all_of(type.params.begin(), type.params.end(),
+    return std::ranges::all_of(type.params,
                        [](ValueType value) { return value == ValueType::I32; }) &&
            (type.results.empty() || type.results[0] == ValueType::I32);
 }

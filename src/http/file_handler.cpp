@@ -368,7 +368,7 @@ HttpResponse FileHandler::serve(const HttpRequest& req, const FileRequestContext
 
 std::string_view FileHandler::mime_type(std::string_view extension) const {
     std::string ext_lower(extension);
-    std::transform(ext_lower.begin(), ext_lower.end(), ext_lower.begin(),
+    std::ranges::transform(ext_lower, ext_lower.begin(),
                    [](unsigned char c) { return std::tolower(c); });
 
     auto it = mime_types_.find(ext_lower);

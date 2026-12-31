@@ -115,7 +115,7 @@ CompressionAlgo Compressor::negotiate(std::string_view accept_encoding, uint8_t 
     if (supported.empty()) return CompressionAlgo::NONE;
 
     // Sort by quality descending, then by our preference (zstd > br > gzip)
-    std::sort(supported.begin(), supported.end(), [](const Encoding& a, const Encoding& b) {
+    std::ranges::sort(supported, [](const Encoding& a, const Encoding& b) {
         if (a.quality != b.quality) return a.quality > b.quality;
         return static_cast<int>(a.algo) < static_cast<int>(b.algo);
     });

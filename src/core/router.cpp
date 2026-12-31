@@ -41,7 +41,7 @@ constexpr size_t MAX_CREDENTIAL_LENGTH = 1024;
 
 std::string to_lower_copy(std::string_view value) {
     std::string result(value);
-    std::transform(result.begin(), result.end(), result.begin(),
+    std::ranges::transform(result, result.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return result;
 }
@@ -132,14 +132,14 @@ std::optional<std::array<uint8_t, SHA256_DIGEST_LENGTH>> expected_digest(std::st
     constexpr std::string_view kB64Prefix = "{SHA256}";
     constexpr std::string_view kHexPrefix = "{SHA256-HEX}";
 
-    if (hash.size() > kB64Prefix.size() && hash.substr(0, kB64Prefix.size()) == kB64Prefix) {
+    if (hash.size() > kB64Prefix.size() && hash.starts_with(kB64Prefix)) {
         auto raw = base64_decode(hash.substr(kB64Prefix.size()), SHA256_DIGEST_LENGTH);
         if (!raw || raw->size() != SHA256_DIGEST_LENGTH) return std::nullopt;
         std::array<uint8_t, SHA256_DIGEST_LENGTH> digest{};
         std::memcpy(digest.data(), raw->data(), SHA256_DIGEST_LENGTH);
         return digest;
     }
-    if (hash.size() > kHexPrefix.size() && hash.substr(0, kHexPrefix.size()) == kHexPrefix) {
+    if (hash.size() > kHexPrefix.size() && hash.starts_with(kHexPrefix)) {
         return decode_hex_digest(hash.substr(kHexPrefix.size()));
     }
     return std::nullopt;
@@ -572,8 +572,7 @@ const Router::CompiledHost* Router::select_compiled_host(std::string_view raw_au
     for (const auto& host : hosts_) {
         if (!host.wildcard) continue;
         if (normalized->size() <= host.suffix.size()) continue;
-        if (normalized->compare(normalized->size() - host.suffix.size(), host.suffix.size(),
-                                host.suffix) != 0) {
+        if (!normalized->ends_with(host.suffix)) {
             continue;
         }
         if (host.suffix.size() > best_length) {
@@ -612,7 +611,7 @@ const Router::CompiledLocation* Router::match_compiled_location(const CompiledHo
         if (location.config->match_type != LocationMatch::PREFIX) continue;
         const auto& pattern = location.config->pattern;
         if (path.size() < pattern.size()) continue;
-        if (path.compare(0, pattern.size(), pattern) != 0) continue;
+        if (!path.starts_with(pattern)) continue;
         if (pattern.size() > best_prefix_length) {
             best_prefix = &location;
             best_prefix_index = i;
@@ -822,8 +821,8 @@ std::string Router::limit_req_key(const LimitReqZone& zone, const HttpRequest& r
             const auto dot2 = dot1 == std::string_view::npos ? dot1 : token.find('.', dot1 + 1);
             if (dot2 != std::string_view::npos && dot2 - dot1 - 1 <= 8192) {
                 std::string b64(token.substr(dot1 + 1, dot2 - dot1 - 1));
-                std::replace(b64.begin(), b64.end(), '-', '+');
-                std::replace(b64.begin(), b64.end(), '_', '/');
+                std::ranges::replace(b64, '-', '+');
+                std::ranges::replace(b64, '_', '/');
                 while (b64.size() % 4 != 0) b64.push_back('=');
                 if (auto payload = base64_decode(b64, 8192)) {
                     // Minimal extraction of a plain "sub":"..." string claim.
@@ -976,11 +975,11 @@ RouteResult Router::route(const HttpRequest& req, std::string_view client_ip) co
             // The realm comes from the configuration; quotes are stripped so
             // the header cannot be split.
             std::string realm = location.basic_auth_realm;
-            realm.erase(std::remove_if(realm.begin(), realm.end(),
+            realm.erase(std::ranges::remove_if(realm,
                                        [](unsigned char c) {
                                            return c == '"' || c == '\\' || c == '\r' ||
                                                   c == '\n';
-                                       }),
+                                       }).begin(),
                         realm.end());
             result.response.headers["WWW-Authenticate"] =
                 "Basic realm=\"" + realm + "\", charset=\"UTF-8\"";
@@ -1057,8 +1056,8 @@ RouteResult Router::route(const HttpRequest& req, std::string_view client_ip) co
             auto expanded = expand_rewrite(*regex, path, rule.replacement);
             if (!expanded) continue;
 
-            const bool absolute = expanded->rfind("http://", 0) == 0 ||
-                                  expanded->rfind("https://", 0) == 0;
+            const bool absolute = expanded->starts_with("http://") ||
+                                  expanded->starts_with("https://");
             if (absolute || rule.flag == RewriteFlag::REDIRECT ||
                 rule.flag == RewriteFlag::PERMANENT) {
                 std::string target = std::move(*expanded);

@@ -1,5 +1,6 @@
 #include "wasm_internal.hpp"
 
+#include <algorithm>
 #include <new>
 #include <utility>
 
@@ -521,7 +522,7 @@ bool WasmInterpreter::Impl::load(std::span<const uint8_t> bytes) {
                         fail("invalid or out-of-bounds data segment");
                         return false;
                     }
-                    std::copy(data.begin(), data.end(),
+                    std::ranges::copy(data,
                               memory.begin() + static_cast<decltype(memory)::difference_type>(offset));
                 }
                 break;

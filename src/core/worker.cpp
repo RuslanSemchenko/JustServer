@@ -92,7 +92,7 @@ bool microcache_response_allowed(const HttpResponse& response) {
     std::string_view cache_control;
     for (const auto& [name, value] : response.headers) {
         std::string lower(name);
-        std::transform(lower.begin(), lower.end(), lower.begin(),
+        std::ranges::transform(lower, lower.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (lower == "set-cookie" || lower == "vary") return false;
         if (lower == "cache-control") cache_control = value;

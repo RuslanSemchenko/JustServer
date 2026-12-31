@@ -5,9 +5,14 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <version>
+#ifdef __cpp_lib_print
+#include <print>
+#endif
 
 namespace js {
 
@@ -109,10 +114,20 @@ void Logger::log(LogLevel level, std::string_view prefix, std::string_view msg) 
     const std::string safe_msg = sanitize_for_log(msg);
 
     std::lock_guard lock(mutex_);
+#ifdef __cpp_lib_print
+    // std::println reports failures by throwing; logging must never do that
+    try {
+        std::println(stderr, "[{}] [{}] {}", static_cast<const char*>(time_str), prefix, safe_msg);
+    } catch (const std::exception&) {
+        return; // There is nowhere left to report a failed write to stderr
+    }
+#else
+    // libstdc++ older than 14 has no <print>
     std::fprintf(stderr, "[%s] [%.*s] %.*s\n",
         time_str,
         static_cast<int>(prefix.size()), prefix.data(),
         static_cast<int>(safe_msg.size()), safe_msg.data());
+#endif
 }
 
 } // namespace js

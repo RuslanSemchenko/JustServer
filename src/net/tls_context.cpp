@@ -56,7 +56,7 @@ bool attach_ctx_state(SSL_CTX* ctx, std::unique_ptr<CtxState> state) {
 }
 
 std::string to_lower(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
+    std::ranges::transform(value, value.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
     return value;
@@ -135,10 +135,10 @@ bool TLSContext::server_name_matches(const std::string& pattern, const std::stri
     if (pattern.empty() || name.empty()) return false;
     const std::string p = to_lower(pattern);
     const std::string n = to_lower(name);
-    if (p.size() > 2 && p.compare(0, 2, "*.") == 0) {
+    if (p.size() > 2 && p.starts_with("*.")) {
         const std::string suffix = p.substr(1);  // ".example.com"
         if (n.size() <= suffix.size()) return false;
-        if (n.compare(n.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+        if (!n.ends_with(suffix)) return false;
         // Exactly one non-empty label in front of the suffix.
         const std::string label = n.substr(0, n.size() - suffix.size());
         return !label.empty() && !label.contains('.');

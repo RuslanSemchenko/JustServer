@@ -15,7 +15,7 @@ namespace {
 // RFC 9110 token.
 bool valid_header_name(const std::string& name) {
     constexpr std::string_view extra = "!#$%&'*+-.^_`|~";
-    return !name.empty() && std::all_of(name.begin(), name.end(), [&](unsigned char c) {
+    return !name.empty() && std::ranges::all_of(name, [&](unsigned char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
                (c >= 'A' && c <= 'Z') || extra.contains(static_cast<char>(c));
     });
@@ -74,7 +74,7 @@ bool PluginManager::load_plugins() {
         return false;
     }
     // Hooks run in load order; make it independent of the file system.
-    std::sort(paths.begin(), paths.end());
+    std::ranges::sort(paths);
 
     size_t loaded = 0;
     for (const auto& path : paths) {
@@ -123,8 +123,8 @@ bool PluginManager::load_plugin(const std::string& path) {
 bool PluginManager::unload_plugin(const std::string& name) {
     {
         std::unique_lock lock(plugins_mutex_);
-        auto it = std::remove_if(plugins_.begin(), plugins_.end(),
-            [&name](const LoadedPlugin& p) { return p.info.name == name; });
+        auto it = std::ranges::remove_if(plugins_,
+            [&name](const LoadedPlugin& p) { return p.info.name == name; }).begin();
 
         if (it == plugins_.end()) return false;
 

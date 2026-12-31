@@ -172,7 +172,7 @@ std::string PayloadNormalizer::normalize(std::string_view input) {
     // 5. Collapse whitespace in tags
     auto step5 = collapse_whitespace(step4);
     // 6. Lowercase for pattern matching
-    std::transform(step5.begin(), step5.end(), step5.begin(),
+    std::ranges::transform(step5, step5.begin(),
                    [](unsigned char c) { return std::tolower(c); });
     return step5;
 }
@@ -370,7 +370,7 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
         // Content-Type aware scanning: check JSON values, form field values
         auto ct = req.get_header("Content-Type");
         std::string lower_ct(ct);
-        std::transform(lower_ct.begin(), lower_ct.end(), lower_ct.begin(),
+        std::ranges::transform(lower_ct, lower_ct.begin(),
                        [](unsigned char c) { return std::tolower(c); });
 
         // For JSON/form data, the normalized body scan above already catches

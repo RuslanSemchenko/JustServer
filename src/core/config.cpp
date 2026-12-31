@@ -162,7 +162,7 @@ void parse_config_file(const std::string& path, Config& config, ParseState& stat
                 host_valid = false;
 
                 std::string names = directive.args;
-                std::replace(names.begin(), names.end(), ',', ' ');
+                std::ranges::replace(names, ',', ' ');
                 for (const auto& name : split_ws(names)) {
                     if (!is_valid_config_host_name(name)) {
                         LOG_WARN("Ignoring invalid host name: " + name);
@@ -310,7 +310,7 @@ Config Config::load_from_file(const std::string& path) {
 
     // Exactly one host must be reachable for a non-matching authority.
     if (!config.virtual_hosts.empty()) {
-        auto default_it = std::find_if(config.virtual_hosts.begin(), config.virtual_hosts.end(),
+        auto default_it = std::ranges::find_if(config.virtual_hosts,
                                        [](const VirtualHost& host) { return host.is_default; });
         if (default_it == config.virtual_hosts.end()) {
             config.virtual_hosts.front().is_default = true;
@@ -351,8 +351,8 @@ Config Config::load_from_file(const std::string& path) {
                 location.deny_all = true;
             }
             if (!location.proxy_upstream.empty()) {
-                const bool known = std::any_of(
-                    config.upstreams.begin(), config.upstreams.end(), [&](const auto& upstream) {
+                const bool known = std::ranges::any_of(
+                    config.upstreams, [&](const auto& upstream) {
                         return upstream.name == location.proxy_upstream;
                     });
                 if (!known) {
@@ -363,8 +363,8 @@ Config Config::load_from_file(const std::string& path) {
                 }
             }
             if (location.limit_req_zone.empty()) continue;
-            const bool known = std::any_of(
-                config.limit_req_zones.begin(), config.limit_req_zones.end(),
+            const bool known = std::ranges::any_of(
+                config.limit_req_zones,
                 [&](const LimitReqZone& zone) { return zone.name == location.limit_req_zone; });
             if (!known) {
                 config_error(config.config_errors, "limit_req refers to unknown zone '" +

@@ -476,14 +476,14 @@ std::optional<HttpClientResponse> HttpClient::request(std::string_view method,
         set_error("invalid or unsupported URL");
         return std::nullopt;
     }
-    if (method.empty() || !std::all_of(method.begin(), method.end(),
+    if (method.empty() || !std::ranges::all_of(method,
             [](unsigned char ch) { return is_token_char(ch); })) {
         set_error("invalid HTTP method");
         return std::nullopt;
     }
     for (const auto& [name, value] : headers) {
         if (name.empty() || has_ctl(name) || has_ctl(value, true) ||
-            !std::all_of(name.begin(), name.end(),
+            !std::ranges::all_of(name,
                          [](unsigned char ch) { return is_token_char(ch); })) {
             set_error("invalid HTTP request header");
             return std::nullopt;

@@ -20,13 +20,13 @@ bool WsHandshake::is_upgrade_request(const HttpRequest& req) {
     auto upgrade = req.get_header("Upgrade");
     if (upgrade.empty()) return false;
     std::string lower_upgrade(upgrade);
-    std::transform(lower_upgrade.begin(), lower_upgrade.end(), lower_upgrade.begin(),
+    std::ranges::transform(lower_upgrade, lower_upgrade.begin(),
                    [](unsigned char c) { return std::tolower(c); });
     if (lower_upgrade != "websocket") return false;
 
     auto connection = req.get_header("Connection");
     std::string lower_conn(connection);
-    std::transform(lower_conn.begin(), lower_conn.end(), lower_conn.begin(),
+    std::ranges::transform(lower_conn, lower_conn.begin(),
                    [](unsigned char c) { return std::tolower(c); });
     if (!lower_conn.contains("upgrade")) return false;
 

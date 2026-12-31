@@ -43,12 +43,12 @@ static bool is_valid_request_target(std::string_view s) {
 std::string_view HttpRequest::get_header(std::string_view name) const {
     // Case-insensitive header lookup
     std::string lower_name(name);
-    std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(),
+    std::ranges::transform(lower_name, lower_name.begin(),
                    [](unsigned char c) { return std::tolower(c); });
 
     for (const auto& [key, val] : headers) {
         std::string lower_key(key);
-        std::transform(lower_key.begin(), lower_key.end(), lower_key.begin(),
+        std::ranges::transform(lower_key, lower_key.begin(),
                        [](unsigned char c) { return std::tolower(c); });
         if (lower_key == lower_name) {
             return val;
@@ -82,7 +82,7 @@ std::string HttpResponse::serialize() const {
     bool has_cl = false;
     for (const auto& [key, val] : headers) {
         std::string lower_key(key);
-        std::transform(lower_key.begin(), lower_key.end(), lower_key.begin(),
+        std::ranges::transform(lower_key, lower_key.begin(),
                        [](unsigned char c) { return std::tolower(c); });
         if (lower_key == "content-length") { has_cl = true; break; }
     }

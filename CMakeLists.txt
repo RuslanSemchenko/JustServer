@@ -221,6 +221,9 @@ set(JS_CORE_SOURCES
     # Original sources
     src/core/server.cpp
     src/core/worker.cpp
+    src/core/worker_connection.cpp
+    src/core/worker_upgrade.cpp
+    src/core/worker_tunnels.cpp
     src/net/tls_context.cpp
     src/http/http_parser.cpp
     src/security/waf.cpp
@@ -228,6 +231,9 @@ set(JS_CORE_SOURCES
     src/http/file_handler.cpp
     src/net/fastcgi_client.cpp
     src/core/config.cpp
+    src/core/config_values.cpp
+    src/core/config_flat.cpp
+    src/core/config_directives.cpp
     src/core/router.cpp
     src/core/logger.cpp
     src/core/access_log.cpp
@@ -594,6 +600,9 @@ if(BUILD_FUZZ)
     add_executable(fuzz_config
         fuzz/fuzz_config.cpp
         src/core/config.cpp
+        src/core/config_values.cpp
+        src/core/config_flat.cpp
+        src/core/config_directives.cpp
         src/core/admin_api.cpp
         src/core/logger.cpp
     )

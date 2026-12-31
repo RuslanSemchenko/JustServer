@@ -1,0 +1,42 @@
+name: ACME
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pebble:
+    name: ACME against Pebble
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/setup-dependencies
+
+      - name: Build Pebble
+        env:
+          PEBBLE_COMMIT: 39065bb084771bb1c31046e0fd0c3c200a9e8b45 # v2.9.0
+        run: |
+          git init -q "$RUNNER_TEMP/pebble"
+          cd "$RUNNER_TEMP/pebble"
+          git fetch -q --depth 1 https://github.com/letsencrypt/pebble "$PEBBLE_COMMIT"
+          git checkout -q FETCH_HEAD
+          go build -o bin/ ./cmd/pebble ./cmd/pebble-challtestsrv
+
+      - name: Build JustServer
+        run: |
+          cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_BUILD_TYPE=Debug -DSANITIZE=ON
+          cmake --build build --target justserver --parallel "$(nproc)"
+
+      - name: Run the ACME test
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: >-
+          python3 -I tests/acme/run_pebble_test.py build/justserver
+          "$RUNNER_TEMP/pebble/bin/pebble" "$RUNNER_TEMP/pebble/bin/pebble-challtestsrv"

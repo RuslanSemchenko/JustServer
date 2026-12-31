@@ -226,7 +226,8 @@ struct Config {
     bool http3_alt_svc = true;
     int http3_alt_svc_max_age = 86400;  // Seconds, 1-2592000
 
-    // Automatic certificate management (HTTP-01 requires inbound TCP port 80)
+    // Automatic certificate management (HTTP-01: the CA connects to TCP port 80;
+    // acme_http_port only changes where we listen, e.g. behind a port forward)
     bool acme_enabled = false;
     std::string acme_email;
     std::vector<std::string> acme_domains;
@@ -234,6 +235,8 @@ struct Config {
     bool acme_use_staging = false;
     std::string acme_directory_url = "https://acme-v02.api.letsencrypt.org/directory";
     std::string acme_account_key_secret;
+    std::string acme_ca_file;          // Extra trusted root for a private ACME CA (PEM)
+    uint16_t acme_http_port = 80;
 
     // PROXY protocol v1/v2 on accepted TCP connections. When enabled every
     // connection must start with a header and must come from a trusted CIDR.

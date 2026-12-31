@@ -70,7 +70,7 @@ A high-performance C++23 web server for Linux with built-in security: DDoS prote
 - Optional built-in ACME v2 client with ES256 account signing and HTTP-01 validation
 - The server listens on TCP port 80 for `/.well-known/acme-challenge/*` while ACME is enabled
 - One certificate is issued for all configured DNS names and renewed before expiry; TLS contexts reload after renewal
-- Configure `acme_enabled`, `acme_email`, `acme_domains`, and optionally `acme_storage`, `acme_use_staging`, and `acme_directory_url`
+- Configure `acme_enabled`, `acme_email`, `acme_domains`, and optionally `acme_storage`, `acme_use_staging`, `acme_directory_url`, `acme_ca_file` (private CA) and `acme_http_port`
 - Set `JUSTSERVER_ACME_KEY_SECRET` (or `acme_account_key_secret`) to encrypt the account key at rest; domain private keys are not encrypted
 - Public DNS for every configured name must point to the server, inbound TCP port 80 must be reachable, and the process must be able to bind it and write the ACME storage directory
 - ACME is disabled by default; enabling it without a reachable port 80 listener prevents server startup
@@ -279,6 +279,16 @@ the build when line coverage drops below `MIN_LINE_COVERAGE` (55%).
 them by their plain name usually fails). Current totals: 61% of regions and
 64% of lines; the uncovered part is mostly `proxy` and `acme_client`, which
 need a live backend or a CA.
+
+The ACME client has an end-to-end test against [Pebble](https://github.com/letsencrypt/pebble),
+Let's Encrypt's test CA. It needs no privileges or network access:
+
+```bash
+# in a Pebble checkout
+go build -o bin/ ./cmd/pebble ./cmd/pebble-challtestsrv
+# in JustServer
+python3 tests/acme/run_pebble_test.py build/justserver <pebble>/bin/pebble <pebble>/bin/pebble-challtestsrv
+```
 
 ### Benchmarks
 

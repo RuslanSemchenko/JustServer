@@ -201,9 +201,9 @@ bool Server::start() {
 
     if (config_.acme_enabled) {
         if (!config_.tls_enabled || config_.acme_domains.empty() || config_.chroot_enabled ||
-            config_.port == 80) {
-            LOG_ERROR("ACME requires TLS, a non-port-80 application listener, at least one "
-                      "domain, and chroot to be disabled");
+            config_.port == config_.acme_http_port) {
+            LOG_ERROR("ACME requires TLS, an application port other than acme_http_port, at "
+                      "least one domain, and chroot to be disabled");
             return false;
         }
         AcmeClient::Config acme_config;
@@ -213,13 +213,14 @@ bool Server::start() {
         acme_config.storage_path = config_.acme_storage_path;
         acme_config.use_staging = config_.acme_use_staging;
         acme_config.account_key_secret = config_.acme_account_key_secret;
+        acme_config.http.ca_bundle_path = config_.acme_ca_file;
         acme_client_ = std::make_unique<AcmeClient>(std::move(acme_config));
         if (!acme_client_->initialize()) {
             LOG_ERROR("Failed to initialize ACME client");
             return false;
         }
         if (!setup_acme_challenge_listener()) {
-            LOG_ERROR("Failed to bind HTTP-01 challenge listener on port 80");
+            LOG_ERROR("Failed to bind the HTTP-01 challenge listener");
             return false;
         }
         acme_listener_running_ = true;
@@ -657,20 +658,23 @@ bool Server::setup_acme_challenge_listener() {
     setsockopt(acme_listener_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
     sockaddr_in address{};
     address.sin_family = AF_INET;
-    address.sin_port = htons(80);
+    address.sin_port = htons(config_.acme_http_port);
     if (inet_pton(AF_INET, config_.bind_address.c_str(), &address.sin_addr) != 1) {
         LOG_ERROR("ACME: HTTP-01 listener requires an IPv4 bind_address");
         return false;
     }
     if (bind(acme_listener_fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
-        LOG_ERROR("ACME: failed to bind TCP port 80: " + js::safe_strerror(errno));
+        LOG_ERROR("ACME: failed to bind TCP port " + std::to_string(config_.acme_http_port) +
+                  ": " + js::safe_strerror(errno));
         return false;
     }
     if (listen(acme_listener_fd_, config_.backlog) < 0) {
-        LOG_ERROR("ACME: failed to listen on TCP port 80: " + js::safe_strerror(errno));
+        LOG_ERROR("ACME: failed to listen on TCP port " + std::to_string(config_.acme_http_port) +
+                  ": " + js::safe_strerror(errno));
         return false;
     }
-    LOG_INFO("ACME: HTTP-01 challenge listener is active on TCP port 80");
+    LOG_INFO("ACME: HTTP-01 challenge listener is active on TCP port " +
+             std::to_string(config_.acme_http_port));
     return true;
 }
 

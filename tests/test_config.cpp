@@ -587,6 +587,8 @@ void run_config_tests() {
         << "acme_storage = /tmp/acme\n"
         << "acme_use_staging = true\n"
         << "acme_account_key_secret = test-secret\n"
+        << "acme_ca_file = /tmp/ca.pem\n"
+        << "acme_http_port = 5002\n"
         << "http2_cleartext = true\n"
         << "http2_websockets = true\n"
         << "http3_enabled = true\n"
@@ -612,6 +614,8 @@ void run_config_tests() {
     assert(config.acme_storage_path == "/tmp/acme");
     assert(config.acme_use_staging);
     assert(config.acme_account_key_secret == "test-secret");
+    assert(config.acme_ca_file == "/tmp/ca.pem");
+    assert(config.acme_http_port == 5002);
     assert(config.http2_cleartext);
     assert(config.http2_websockets);
     assert(js::Config{}.http2_cleartext == false);   // off by default

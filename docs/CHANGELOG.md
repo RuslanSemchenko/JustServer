@@ -4,6 +4,15 @@ All notable changes to JustServer are recorded here. This project follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- `acme_ca_file` to trust a private ACME CA and `acme_http_port` for an HTTP-01 listener behind a port forward.
+- ACME integration test against Pebble (`tests/acme/run_pebble_test.py`, `ACME` workflow).
+
+### Fixed
+
+- ACME requests rejected with `badNonce` are signed again with a fresh nonce instead of failing the order.
+
 ## [0.0.1] - 2026-12-23
 
 ### Added

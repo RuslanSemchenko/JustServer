@@ -21,6 +21,19 @@ using namespace acme_detail;
 
 namespace acme_detail {
 
+namespace {
+constexpr int MAX_BAD_NONCE_RETRIES = 5;
+
+bool is_bad_nonce(const HttpClientResponse& response) {
+    if (response.status != 400) return false;
+    auto parsed = JsonParser(response.body).parse();
+    if (!parsed) return false;
+    const auto* type = parsed->get("type");
+    return type && type->string() == "urn:ietf:params:acme:error:badNonce";
+}
+
+} // namespace
+
 bool successful_status(const HttpClientResponse& response) {
     return response.status >= 200 && response.status < 300;
 }
@@ -121,21 +134,25 @@ bool AcmeClient::refresh_nonce() {
 
 std::optional<HttpClientResponse> AcmeClient::signed_post(const std::string& url,
                                                            std::string_view payload) {
-    if (nonce_.empty() && !refresh_nonce()) return std::nullopt;
-    auto jws = create_jws(std::string(payload), url, account_key_pem_, account_kid_, nonce_);
-    if (jws.empty()) {
-        LOG_ERROR("ACME: failed to sign request for " + url);
-        return std::nullopt;
+    // A CA may reject any nonce; the request is then signed again with the fresh
+    // one from the error response (RFC 8555 Section 6.5)
+    for (int attempt = 0;; ++attempt) {
+        if (nonce_.empty() && !refresh_nonce()) return std::nullopt;
+        auto jws = create_jws(std::string(payload), url, account_key_pem_, account_kid_, nonce_);
+        if (jws.empty()) {
+            LOG_ERROR("ACME: failed to sign request for " + url);
+            return std::nullopt;
+        }
+        nonce_.clear();
+        auto response = http_client_.request("POST", url,
+            {{"Content-Type", "application/jose+json"}}, jws);
+        if (!response) {
+            LOG_ERROR("ACME: POST " + url + " failed: " + http_client_.last_error());
+            return std::nullopt;
+        }
+        nonce_ = response->header("Replay-Nonce");
+        if (attempt >= MAX_BAD_NONCE_RETRIES || !is_bad_nonce(*response)) return response;
     }
-    nonce_.clear();
-    auto response = http_client_.request("POST", url,
-        {{"Content-Type", "application/jose+json"}}, jws);
-    if (!response) {
-        LOG_ERROR("ACME: POST " + url + " failed: " + http_client_.last_error());
-        return std::nullopt;
-    }
-    nonce_ = response->header("Replay-Nonce");
-    return response;
 }
 
 bool AcmeClient::register_account() {

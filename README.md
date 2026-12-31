@@ -106,6 +106,7 @@ A high-performance C++23 web server for Linux with built-in security: DDoS prote
 - **URI pattern blocking**: path traversal (`../`), SQL injection (`UNION SELECT`, `OR 1=1`), XSS (`<script>`, `javascript:`), RCE (`system()`, `exec()`)
 - **Header injection detection**: CRLF injection, null byte injection, oversized headers
 - **Body inspection**: XSS and code injection patterns in POST data; the body is scanned in full and a request larger than `waf_body_inspection_limit` is rejected with 413 instead of being forwarded with an unscanned tail
+- **File uploads**: in a well formed `multipart/form-data` body the part headers (file names included) and form fields are inspected, but not the content of uploaded files, so the WAF does not protect against a malicious file. Anything ambiguous is inspected whole. Raw binary bodies (not multipart) are still rejected
 - **Recursive normalization**: double/triple URL encoding, HTML entities, null byte stripping
 
 ### Configuration keys not covered above
@@ -342,7 +343,7 @@ python3 fuzz/corpus/generate_wasm_corpus.py
   -dict=fuzz/wasm.dict fuzz/corpus/wasm
 ```
 
-Targets: `fuzz_wasm`, `fuzz_http_parser`, `fuzz_http_parser_diff`, `fuzz_http2`, `fuzz_http3`, `fuzz_waf`, `fuzz_jwt`, `fuzz_fastcgi`, `fuzz_websocket`, `fuzz_grpc`, `fuzz_proxy_protocol`, `fuzz_upstream_response`, `fuzz_config`, `fuzz_mmdb`, `fuzz_acme`, `fuzz_compression`, `fuzz_access_log`.
+Targets: `fuzz_wasm`, `fuzz_http_parser`, `fuzz_http_parser_diff`, `fuzz_http2`, `fuzz_http3`, `fuzz_waf`, `fuzz_jwt`, `fuzz_fastcgi`, `fuzz_websocket`, `fuzz_grpc`, `fuzz_proxy_protocol`, `fuzz_upstream_response`, `fuzz_config`, `fuzz_mmdb`, `fuzz_acme`, `fuzz_compression`, `fuzz_access_log`, `fuzz_multipart`.
 `fuzz_http_parser_diff` compares `HttpParser` against a strict in-harness RFC 9112 reference parser and aborts on any request one accepts and the other rejects. `fuzz_http3` also feeds decrypted HTTP/3 streams straight into nghttp3 with the production callbacks.
 Seed corpora live in `fuzz/corpus/<target>/` and dictionaries in `fuzz/<target>.dict`; both are picked up automatically by the CI workflows.
 

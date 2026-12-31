@@ -240,6 +240,80 @@ TEST(waf_blocks_crlf_in_query) {
     return true;
 }
 
+namespace {
+
+std::string part(const std::string& disposition, const std::string& content) {
+    return "--XyZ\r\nContent-Disposition: " + disposition + "\r\n\r\n" + content + "\r\n";
+}
+
+HttpRequest make_upload(const std::string& parts,
+                        const std::string& content_type = "multipart/form-data; boundary=XyZ") {
+    auto req = make_req("/upload", parts + "--XyZ--\r\n");
+    req.method = HttpMethod::POST;
+    req.method_str = "POST";
+    req.headers["Content-Type"] = content_type;
+    return req;
+}
+
+// Bytes a picture or an archive can hold, plus text the patterns would match
+const std::string BINARY = std::string("\x89PNG\r\n\x1a\n\x00\xff\xc0\xaf", 12) +
+                           "`x` <script>alert(1)</script>";
+
+const std::string FILE_PART = part(R"(form-data; name="f"; filename="a.png")", BINARY);
+
+} // namespace
+
+TEST(waf_allows_binary_file_upload) {
+    WAF waf;
+    const auto field = part(R"(form-data; name="title")", "holiday photo");
+    ASSERT_FALSE(waf.inspect(make_upload(field + FILE_PART)).blocked);
+    ASSERT_FALSE(waf.inspect(make_upload(
+        FILE_PART, "Multipart/Form-Data; boundary=\"XyZ\"")).blocked);
+    return true;
+}
+
+TEST(waf_inspects_fields_and_file_names_of_uploads) {
+    WAF waf;
+    const auto field = part(R"(form-data; name="q")", "1 union select password from users");
+    ASSERT_TRUE(waf.inspect(make_upload(FILE_PART + field)).blocked);
+    const auto name = part(R"(form-data; name="f"; filename="../../etc/passwd")", "x");
+    ASSERT_TRUE(waf.inspect(make_upload(name)).blocked);
+    return true;
+}
+
+// Each of these could be read differently by a backend, so nothing is skipped
+TEST(waf_inspects_ambiguous_multipart_whole) {
+    WAF waf;
+    const std::string attack = "<script>alert(1)</script>";
+    const std::string file = R"(form-data; name="f"; filename="a")";
+    const std::string field = R"(form-data; name="q")";
+    for (const auto& parts : {
+             // a delimiter after a bare LF inside the file
+             part(file, "x\n--XyZ\nContent-Disposition: " + field + "\n\n" + attack),
+             // two dispositions
+             part(file + "\r\nContent-Disposition: " + field, attack),
+             // unquoted, escaped and extended parameters
+             part("form-data; name=f; filename=a", attack),
+             part(R"(form-data; name="f\"; filename="a")", attack),
+             part(file + "; filename*=utf-8''a", attack),
+             // a file name that is only text inside the field name
+             part(R"(form-data; name="q; filename=a")", attack),
+             part(R"(form-data; name="f"; filename="")", attack),
+             "preamble\r\n" + part(file, attack),
+         }) {
+        ASSERT_TRUE(waf.inspect(make_upload(parts)).blocked);
+    }
+    const auto upload = part(file, attack);
+    for (const auto* type : {"text/plain", "multipart/form-data", "multipart/mixed; boundary=XyZ",
+                             "multipart/form-data; boundary=XyZ; charset=utf-8"}) {
+        ASSERT_TRUE(waf.inspect(make_upload(upload, type)).blocked);
+    }
+    auto twice = make_upload(upload);
+    twice.headers["content-type"] = "application/x-www-form-urlencoded";
+    ASSERT_TRUE(waf.inspect(twice).blocked);
+    return true;
+}
+
 // ===== Normalization tests =====
 
 TEST(normalizer_recursive_url_decode) {

@@ -1,11 +1,22 @@
 #include "security/waf.hpp"
 #include "core/unicode.hpp"
 #include "core/logger.hpp"
+#include "security/multipart.hpp"
 #include <algorithm>
 #include <re2/re2.h>
 #include <cstring>
 
 namespace js {
+
+namespace {
+
+bool equals_ignoring_case(std::string_view a, std::string_view b) {
+    return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) {
+        return std::tolower(x) == std::tolower(y);
+    });
+}
+
+} // namespace
 
 // ===== PayloadNormalizer =====
 
@@ -351,6 +362,21 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
 
         auto body_to_scan = std::string_view(req.body);
 
+        // Uploaded files are arbitrary bytes: in a well formed multipart body
+        // only the part headers and the form fields are inspected. With more
+        // than one Content-Type the whole body is.
+        std::string_view content_type;
+        size_t content_types = 0;
+        for (const auto& [name, value] : req.headers) {
+            if (equals_ignoring_case(name, "content-type")) {
+                content_type = value;
+                ++content_types;
+            }
+        }
+        std::optional<std::string> multipart;
+        if (content_types == 1) multipart = multipart_inspectable(content_type, req.body);
+        if (multipart) body_to_scan = *multipart;
+
         // Check for multi-byte bypasses in body
         if (Unicode::detect_multibyte_bypass(body_to_scan)) {
             v.blocked = true;
@@ -372,16 +398,6 @@ WAF::Verdict WAF::inspect(const HttpRequest& req, size_t body_inspection_limit) 
             LOG_WARN("WAF blocked request: " + v.reason + " (body inspection)");
             return v;
         }
-
-        // Content-Type aware scanning: check JSON values, form field values
-        auto ct = req.get_header("Content-Type");
-        std::string lower_ct(ct);
-        std::ranges::transform(lower_ct, lower_ct.begin(),
-                       [](unsigned char c) { return std::tolower(c); });
-
-        // For JSON/form data, the normalized body scan above already catches
-        // dangerous patterns in values. This is sufficient because our
-        // normalization pipeline handles URL encoding, HTML entities, etc.
     }
 
     return v;

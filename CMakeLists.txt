@@ -227,6 +227,7 @@ set(JS_CORE_SOURCES
     src/net/tls_context.cpp
     src/http/http_parser.cpp
     src/security/waf.cpp
+    src/security/multipart.cpp
     src/security/ddos_guard.cpp
     src/http/file_handler.cpp
     src/net/fastcgi_client.cpp
@@ -462,6 +463,7 @@ if(BUILD_FUZZ)
     add_executable(fuzz_waf
         fuzz/fuzz_waf.cpp
         src/security/waf.cpp
+        src/security/multipart.cpp
         src/core/unicode.cpp
         src/http/http_parser.cpp
         src/core/logger.cpp
@@ -643,6 +645,12 @@ if(BUILD_FUZZ)
     target_link_libraries(fuzz_compression PRIVATE ZLIB::ZLIB ${BROTLI_LIBRARIES} ${ZSTD_LIBRARIES} Threads::Threads)
 
     # Access log formatting fuzzer (log injection / line bounds)
+    add_executable(fuzz_multipart
+        fuzz/fuzz_multipart.cpp
+        src/security/multipart.cpp
+    )
+    target_include_directories(fuzz_multipart PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
     add_executable(fuzz_access_log
         fuzz/fuzz_access_log.cpp
         src/core/access_log.cpp

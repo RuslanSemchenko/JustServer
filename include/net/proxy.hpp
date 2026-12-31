@@ -158,9 +158,11 @@ public:
     // Forward `req` (path/query already final) to a single upstream. Hop-by-hop
     // headers are stripped and X-Forwarded-For/Proto/Host are set. Always
     // returns a response: 502 when the upstream is unreachable or answers
-    // garbage / too much, 504 on a timeout.
+    // garbage / too much, 504 on a timeout. `unreachable`, when given, is set
+    // if no connection was made, so the request can safely go elsewhere.
     static HttpResponse proxy_pass(const HttpRequest& req, const ProxyPassTarget& target,
-                                   const std::string& client_ip, bool tls);
+                                   const std::string& client_ip, bool tls,
+                                   bool* unreachable = nullptr);
 
     // Parse a raw HTTP/1.x upstream response (chunked bodies are decoded).
     static std::optional<HttpResponse> parse_upstream_response(std::string_view data,
@@ -174,7 +176,8 @@ public:
                                                 size_t keepalive = 0,
                                                 std::chrono::seconds keepalive_timeout =
                                                     std::chrono::seconds{60},
-                                                const UpstreamTls* tls = nullptr);
+                                                const UpstreamTls* tls = nullptr,
+        bool* unreachable = nullptr);
 
     // Copy the TLS settings of `location` ("https://" proxy_pass) to `target`.
     static void apply_location_tls(ProxyPassTarget& target, const LocationConfig& location);
@@ -188,7 +191,8 @@ public:
     static std::optional<WsUpstream> open_websocket(const HttpRequest& req,
                                                     const ProxyPassTarget& target,
                                                     const std::string& client_ip, bool tls,
-                                                    HttpResponse& error_response);
+                                                    HttpResponse& error_response,
+        bool* unreachable = nullptr);
 
     enum class Framing : std::uint8_t { NEED_MORE, COMPLETE, UNTIL_EOF, BAD };
     // Decide whether `data` holds a complete HTTP/1.x response. On COMPLETE

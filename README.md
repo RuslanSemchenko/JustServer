@@ -120,7 +120,7 @@ The JWT, compression, upstream pool, microcache, tracing and anti-bot options ar
 - Configurable issuer and audience requirements
 
 ### Reverse Proxy & Load Balancer
-- Multi-backend HTTP proxy with timeouts and one retry of a stale pooled connection. Upstream groups have no health checks or failover yet: an unreachable member answers 502 for its share of requests
+- Multi-backend HTTP proxy with timeouts and one retry of a stale pooled connection. When a member of an upstream group cannot be connected to, the request goes to the next one and that member is skipped for 10 seconds. There are no active health checks
 - **Round-Robin**, **Least-Connections**, **EWMA** (fastest-right-now), **Consistent Hashing** (session affinity)
 - Hop-by-hop header stripping, X-Forwarded-For injection
 

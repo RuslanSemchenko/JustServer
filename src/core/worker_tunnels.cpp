@@ -321,24 +321,37 @@ std::optional<bool> Worker::try_proxy_websocket(Http1Connection& conn, const Htt
     }
 
     ProxyPassTarget target;
-    Backend* backend = nullptr;
-    if (!location->proxy_upstream.empty()) {
-        backend = router().select_upstream(location->proxy_upstream, client_ip);
-        if (!backend) {
-            g_ws_tunnels.fetch_sub(1, std::memory_order_acq_rel);
-            return answer(HttpResponse::make_error(502, "No upstream available"));
-        }
-    }
-    target.host = backend ? backend->host : location->proxy_pass_host;
-    target.port = backend ? backend->port : location->proxy_pass_port;
+    target.host = location->proxy_pass_host;
+    target.port = location->proxy_pass_port;
     target.prefix = location->proxy_pass_prefix;
     target.connect_timeout = std::chrono::milliseconds(location->proxy_connect_timeout_ms);
     target.read_timeout = std::chrono::milliseconds(location->proxy_read_timeout_ms);
     ReverseProxy::apply_location_tls(target, *location);
     HttpResponse error_response;
-    const auto upstream_started = std::chrono::steady_clock::now();
-    auto upstream = ReverseProxy::open_websocket(effective, target, client_ip,
-                                                 config_.tls_enabled, error_response);
+    std::optional<WsUpstream> upstream;
+    std::chrono::steady_clock::time_point upstream_started;
+    const auto open = [&](bool* unreachable) {
+        upstream_started = std::chrono::steady_clock::now();
+        upstream = ReverseProxy::open_websocket(effective, target, client_ip, config_.tls_enabled,
+                                                error_response, unreachable);
+    };
+    Backend* backend = nullptr;
+    if (location->proxy_upstream.empty()) {
+        open(nullptr);
+    } else {
+        backend = router().connect_upstream(
+            location->proxy_upstream, client_ip, [&](const Backend& member) {
+                target.host = member.host;
+                target.port = member.port;
+                bool unreachable = false;
+                open(&unreachable);
+                return !unreachable;
+            });
+        if (!backend) {
+            g_ws_tunnels.fetch_sub(1, std::memory_order_acq_rel);
+            return answer(HttpResponse::make_error(502, "No upstream available"));
+        }
+    }
     if (!upstream) {
         if (backend) {
             router().report_upstream_result(
@@ -559,23 +572,36 @@ H2TunnelOpen Worker::open_h2_proxy_tunnel(const HttpRequest& req, const Location
     up.headers["Sec-WebSocket-Version"] = "13";
 
     ProxyPassTarget target;
+    target.host = location.proxy_pass_host;
+    target.port = location.proxy_pass_port;
+    target.prefix = location.proxy_pass_prefix;
+    target.connect_timeout = std::chrono::milliseconds(location.proxy_connect_timeout_ms);
+    target.read_timeout = std::chrono::milliseconds(location.proxy_read_timeout_ms);
+    HttpResponse error_response;
+    std::optional<WsUpstream> upstream;
+    std::chrono::steady_clock::time_point upstream_started;
+    const auto open = [&](bool* unreachable) {
+        upstream_started = std::chrono::steady_clock::now();
+        upstream = ReverseProxy::open_websocket(up, target, client_ip, config_.tls_enabled,
+                                                error_response, unreachable);
+    };
     Backend* backend = nullptr;
-    if (!location.proxy_upstream.empty()) {
-        backend = router().select_upstream(location.proxy_upstream, client_ip);
+    if (location.proxy_upstream.empty()) {
+        open(nullptr);
+    } else {
+        backend = router().connect_upstream(
+            location.proxy_upstream, client_ip, [&](const Backend& member) {
+                target.host = member.host;
+                target.port = member.port;
+                bool unreachable = false;
+                open(&unreachable);
+                return !unreachable;
+            });
         if (!backend) {
             release();
             return answer(HttpResponse::make_error(502, "No upstream available"));
         }
     }
-    target.host = backend ? backend->host : location.proxy_pass_host;
-    target.port = backend ? backend->port : location.proxy_pass_port;
-    target.prefix = location.proxy_pass_prefix;
-    target.connect_timeout = std::chrono::milliseconds(location.proxy_connect_timeout_ms);
-    target.read_timeout = std::chrono::milliseconds(location.proxy_read_timeout_ms);
-    HttpResponse error_response;
-    const auto upstream_started = std::chrono::steady_clock::now();
-    auto upstream = ReverseProxy::open_websocket(up, target, client_ip, config_.tls_enabled,
-                                                 error_response);
     if (!upstream) {
         if (backend) {
             router().report_upstream_result(

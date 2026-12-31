@@ -261,20 +261,20 @@ location /degraded {
         names = [json.loads(request(port, "GET", "/pair/x")[2])["backend"] for _ in range(10)]
         check(names.count("first") == 5 and names.count("second") == 5,
               f"round robin alternates (got {names})")
-        # There are no health checks or failover for upstream groups: a dead
-        # member keeps its turn and that request fails. The live one must still
-        # get every other request.
-        statuses = [request(port, "GET", "/degraded/x")[0] for _ in range(10)]
-        check(statuses.count(200) == 5 and statuses.count(502) == 5,
-              f"a dead member fails only its own turns (got {statuses})")
+        # The dead member is left out after one failed connect, and that request
+        # is served by the other one. Nothing was sent, so a POST is safe too.
+        statuses = [request(port, "POST", "/degraded/x", body=b"data")[0] for _ in range(10)]
+        check(statuses == [200] * 10, f"a dead member costs no requests (got {statuses})")
 
 
 def websocket(binary, work, backend):
     print("websocket tunnel")
-    locations = f"""location /ws {{
-    proxy_pass http://127.0.0.1:{backend.port}
-}}"""
-    with server(binary, work, locations) as port:
+    top = (f"upstream ws algorithm=round_robin server=127.0.0.1:{free_port()} "
+           f"server=127.0.0.1:{backend.port}")
+    locations = """location /ws {
+    proxy_pass http://ws
+}"""
+    with server(binary, work, locations, top) as port:
         with socket.create_connection(("127.0.0.1", port), timeout=20) as client:
             client.sendall(b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
                            b"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"

@@ -22,6 +22,7 @@ Backend::Backend(Backend&& other) noexcept
       port(other.port),
       weight(other.weight),
       healthy(other.healthy),
+      down_until(other.down_until),
       active_connections(other.active_connections.load(std::memory_order_relaxed)),
       ewma_latency_ns(other.ewma_latency_ns.load(std::memory_order_relaxed)),
       last_response_time(other.last_response_time) {}
@@ -33,6 +34,7 @@ Backend& Backend::operator=(Backend&& other) noexcept {
     port = other.port;
     weight = other.weight;
     healthy = other.healthy;
+    down_until = other.down_until;
     active_connections.store(other.active_connections.load(std::memory_order_relaxed),
                              std::memory_order_relaxed);
     ewma_latency_ns.store(other.ewma_latency_ns.load(std::memory_order_relaxed),
@@ -72,7 +74,7 @@ Backend* RoundRobinLB::select([[maybe_unused]] std::string_view key) {
     size_t n = ptrs_.size();
     for (size_t i = 0; i < n; ++i) {
         auto idx = counter_.fetch_add(1, std::memory_order_relaxed) % n;
-        if (ptrs_[idx]->healthy) {
+        if (ptrs_[idx]->available()) {
             ptrs_[idx]->active_connections.fetch_add(1, std::memory_order_relaxed);
             return ptrs_[idx];
         }
@@ -100,7 +102,7 @@ Backend* LeastConnectionsLB::select([[maybe_unused]] std::string_view key) {
     int min_conns = std::numeric_limits<int>::max();
 
     for (auto* b : ptrs_) {
-        if (!b->healthy) continue;
+        if (!b->available()) continue;
         int conns = b->active_connections.load(std::memory_order_relaxed);
         if (conns < min_conns) {
             min_conns = conns;
@@ -135,7 +137,7 @@ Backend* EwmaLB::select([[maybe_unused]] std::string_view key) {
     auto now = std::chrono::steady_clock::now();
 
     for (auto* b : ptrs_) {
-        if (!b->healthy) continue;
+        if (!b->available()) continue;
 
         double latency = b->ewma_latency_ns.load(std::memory_order_relaxed);
 
@@ -217,7 +219,7 @@ Backend* ConsistentHashLB::select(std::string_view key) {
     // Find a healthy backend starting from this position
     auto start = it;
     do {
-        if (it->backend->healthy) {
+        if (it->backend->available()) {
             it->backend->active_connections.fetch_add(1, std::memory_order_relaxed);
             return it->backend;
         }

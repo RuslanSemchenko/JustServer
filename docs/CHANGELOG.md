@@ -20,6 +20,7 @@ All notable changes to JustServer are recorded here. This project follows [Keep 
 
 ### Fixed
 
+- An unreachable member of an `upstream` group kept receiving its share of requests and answered 502. The request now goes to the next member, and the unreachable one is skipped for 10 seconds.
 - `multipart/form-data` uploads of binary files were rejected by the WAF. The content of uploaded files is no longer inspected; form fields, part headers and file names still are.
 - The WAF answered 403 to any request body with a line break, which included multi-line form fields, formatted JSON and every `multipart/form-data` upload. The CRLF injection rule now applies to the path and query only.
 - HTTP/2 was unusable with common clients: HPACK Huffman decoding rejected codes crossing an octet boundary, had a wrong code for `{` and dropped part of the long codes.

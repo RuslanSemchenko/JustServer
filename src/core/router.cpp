@@ -310,7 +310,30 @@ Backend* Router::select_upstream(std::string_view name, std::string_view key) co
     auto it = upstreams_.find(std::string(name));
     if (it == upstreams_.end()) return nullptr;
     std::lock_guard lock(it->second->mutex);
-    return it->second->balancer->select(key);
+    Backend* selected = it->second->balancer->select(key);
+    if (!selected) {
+        // Every member is marked down: trying one beats refusing the request
+        for (auto& backend : it->second->backends) backend.down_until = {};
+        selected = it->second->balancer->select(key);
+    }
+    return selected;
+}
+
+Backend* Router::connect_upstream(std::string_view name, std::string_view key,
+                                  const std::function<bool(const Backend&)>& connect) const {
+    auto it = upstreams_.find(std::string(name));
+    if (it == upstreams_.end()) return nullptr;
+    for (size_t left = it->second->backends.size();;) {
+        Backend* backend = select_upstream(name, key);
+        if (!backend || connect(*backend)) return backend;
+        {
+            std::lock_guard lock(it->second->mutex);
+            backend->down_until = std::chrono::steady_clock::now() + UPSTREAM_DOWN_TIME;
+        }
+        LOG_WARN("Upstream " + std::string(name) + ": cannot connect to " + backend->address);
+        if (--left == 0) return backend;
+        report_upstream_result(name, backend, std::chrono::nanoseconds{0}, false);
+    }
 }
 
 void Router::report_upstream_result(std::string_view name, Backend* backend,

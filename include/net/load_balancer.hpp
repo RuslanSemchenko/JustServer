@@ -28,6 +28,11 @@ struct Backend {
     uint16_t port = 0;
     int weight = 1;            // For weighted algorithms
     bool healthy = true;
+    // Set after a failed connect: the member is skipped until then
+    std::chrono::steady_clock::time_point down_until;
+    bool available() const {
+        return healthy && std::chrono::steady_clock::now() >= down_until;
+    }
     std::atomic<int> active_connections{0};
 
     // EWMA metrics

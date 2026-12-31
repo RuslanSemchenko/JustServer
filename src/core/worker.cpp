@@ -462,31 +462,38 @@ HttpResponse Worker::route_request(const HttpRequest& req, const std::string& cl
         HttpResponse resp;
         if (location && (!location->proxy_pass_host.empty() || !location->proxy_upstream.empty())) {
             resp = microcache_fetch(target_req, location, [&] {
-                Backend* backend = nullptr;
-                if (!location->proxy_upstream.empty()) {
-                    backend = router().select_upstream(location->proxy_upstream, client_ip);
-                    if (!backend) return HttpResponse::make_error(502, "No upstream available");
-                }
-
                 ProxyPassTarget target;
-                target.host = backend ? backend->host : location->proxy_pass_host;
-                target.port = backend ? backend->port : location->proxy_pass_port;
+                target.host = location->proxy_pass_host;
+                target.port = location->proxy_pass_port;
                 target.prefix = location->proxy_pass_prefix;
                 target.connect_timeout = std::chrono::milliseconds(location->proxy_connect_timeout_ms);
                 target.read_timeout = std::chrono::milliseconds(location->proxy_read_timeout_ms);
                 ReverseProxy::apply_location_tls(target, *location);
                 target.keepalive = static_cast<size_t>(config_.proxy_keepalive);
                 target.keepalive_timeout = std::chrono::seconds(config_.proxy_keepalive_timeout);
-                const auto started = std::chrono::steady_clock::now();
-                auto result = ReverseProxy::proxy_pass(target_req, target, client_ip,
-                                                       config_.tls_enabled);
-                if (backend) {
-                    const auto elapsed = std::chrono::steady_clock::now() - started;
-                    router().report_upstream_result(
-                        location->proxy_upstream, backend,
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed),
-                        result.status_code != 502 && result.status_code != 504);
+                if (location->proxy_upstream.empty()) {
+                    return ReverseProxy::proxy_pass(target_req, target, client_ip,
+                                                    config_.tls_enabled);
                 }
+
+                HttpResponse result;
+                std::chrono::steady_clock::time_point started;
+                Backend* backend = router().connect_upstream(
+                    location->proxy_upstream, client_ip, [&](const Backend& member) {
+                        target.host = member.host;
+                        target.port = member.port;
+                        bool unreachable = false;
+                        started = std::chrono::steady_clock::now();
+                        result = ReverseProxy::proxy_pass(target_req, target, client_ip,
+                                                          config_.tls_enabled, &unreachable);
+                        return !unreachable;
+                    });
+                if (!backend) return HttpResponse::make_error(502, "No upstream available");
+                router().report_upstream_result(
+                    location->proxy_upstream, backend,
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - started),
+                    result.status_code != 502 && result.status_code != 504);
                 return result;
             });
         } else {

@@ -4,6 +4,7 @@
 #include "http/http_parser.hpp"
 
 #include <chrono>
+#include <functional>
 #include <cstdint>
 #include <filesystem>
 #include <list>
@@ -112,6 +113,15 @@ public:
     RouteResult route(const HttpRequest& req, std::string_view client_ip) const;
 
     Backend* select_upstream(std::string_view name, std::string_view key = {}) const;
+    // Select a member of the group and run `connect` on it. While that returns
+    // false (no connection, so nothing was sent) the member is left out for
+    // UPSTREAM_DOWN_TIME and the next one is tried. Returns the member used
+    // last, whose result the caller still has to report.
+    Backend* connect_upstream(std::string_view name, std::string_view key,
+                              const std::function<bool(const Backend&)>& connect) const;
+
+    static constexpr std::chrono::seconds UPSTREAM_DOWN_TIME{10};
+
     void report_upstream_result(std::string_view name, Backend* backend,
                                 std::chrono::nanoseconds latency, bool success) const;
 

@@ -956,7 +956,8 @@ std::optional<HttpResponse> ReverseProxy::exchange(const HttpRequest& req, const
                                                    size_t max_response, ProxyError& error,
                                                    size_t keepalive,
                                                    std::chrono::seconds keepalive_timeout,
-                                                   const UpstreamTls* tls) {
+                                                   const UpstreamTls* tls,
+                                                   bool* unreachable) {
     // Non-idempotent requests never go over a reused connection: if the
     // upstream closed it concurrently they could not be retried safely.
     const bool use_pool = keepalive > 0;
@@ -989,7 +990,10 @@ std::optional<HttpResponse> ReverseProxy::exchange(const HttpRequest& req, const
         const bool reused = conn.fd >= 0;
         if (!reused) {
             conn = connect_conn(backend, connect_timeout, tls, error);
-            if (conn.fd < 0) return std::nullopt;
+            if (conn.fd < 0) {
+                if (unreachable) *unreachable = true;
+                return std::nullopt;
+            }
         }
         const int sockfd = conn.fd;
         set_io_timeouts(sockfd, read_timeout);
@@ -1081,7 +1085,8 @@ std::optional<HttpResponse> ReverseProxy::exchange(const HttpRequest& req, const
 std::optional<WsUpstream> ReverseProxy::open_websocket(const HttpRequest& req,
                                                        const ProxyPassTarget& target,
                                                        const std::string& client_ip, bool tls,
-                                                       HttpResponse& error_response) {
+                                                       HttpResponse& error_response,
+                                                       bool* unreachable) {
     static constexpr size_t MAX_WS_HEAD = 16 * 1024;
     HttpRequest up = req;
     strip_hop_by_hop(up.headers);
@@ -1134,7 +1139,10 @@ std::optional<WsUpstream> ReverseProxy::open_websocket(const HttpRequest& req,
     ProxyError error = ProxyError::NONE;
     const UpstreamTls* tls_opts = target.tls ? &*target.tls : nullptr;
     UpConn conn = connect_conn(backend, target.connect_timeout, tls_opts, error);
-    if (conn.fd < 0) return fail(error);
+    if (conn.fd < 0) {
+        if (unreachable) *unreachable = true;
+        return fail(error);
+    }
     set_io_timeouts(conn.fd, target.read_timeout);
     if (!send_all(conn, raw_req, error)) {
         close_conn(conn);
@@ -1241,7 +1249,8 @@ std::optional<WsUpstream> ReverseProxy::open_websocket(const HttpRequest& req,
 }
 
 HttpResponse ReverseProxy::proxy_pass(const HttpRequest& req, const ProxyPassTarget& target,
-                                      const std::string& client_ip, bool tls) {
+                                      const std::string& client_ip, bool tls,
+                                      bool* unreachable) {
     HttpRequest up = req;
     strip_hop_by_hop(up.headers);
     std::erase_if(up.headers, [](const auto& kv) {
@@ -1278,7 +1287,8 @@ HttpResponse ReverseProxy::proxy_pass(const HttpRequest& req, const ProxyPassTar
     ProxyError error = ProxyError::NONE;
     auto resp = exchange(up, backend, target.connect_timeout, target.read_timeout,
                          target.max_response_bytes, error, target.keepalive,
-                         target.keepalive_timeout, target.tls ? &*target.tls : nullptr);
+                         target.keepalive_timeout, target.tls ? &*target.tls : nullptr,
+                         unreachable);
     if (resp) return std::move(*resp);
     if (error == ProxyError::TIMEOUT) {
         LOG_WARN("proxy_pass: upstream " + backend.address + " timed out");

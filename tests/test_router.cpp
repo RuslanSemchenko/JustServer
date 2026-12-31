@@ -654,6 +654,34 @@ void test_jwt_auth_and_upstream_selection() {
     assert(second && second->address == "127.0.0.1:8081");
     router.report_upstream_result("app", second, std::chrono::milliseconds(3), false);
 
+    // A member that cannot be reached is skipped from then on
+    std::vector<std::string> tried;
+    const auto only_second_listens = [&tried](const js::Backend& backend) {
+        tried.push_back(backend.address);
+        return backend.address == "127.0.0.1:8081";
+    };
+    auto* used = router.connect_upstream("app", "1.2.3.4", only_second_listens);
+    assert(used && used->address == "127.0.0.1:8081");
+    assert(tried.size() == 2);
+    router.report_upstream_result("app", used, std::chrono::milliseconds(1), true);
+    for (int i = 0; i < 4; ++i) {
+        used = router.connect_upstream("app", "1.2.3.4", only_second_listens);
+        assert(used && used->address == "127.0.0.1:8081");
+        router.report_upstream_result("app", used, std::chrono::milliseconds(1), true);
+    }
+    assert(tried.size() == 6);
+
+    // With nothing reachable each member is tried once
+    tried.clear();
+    used = router.connect_upstream("app", "1.2.3.4", [&tried](const js::Backend& backend) {
+        tried.push_back(backend.address);
+        return false;
+    });
+    assert(used && tried.size() == 2);
+    // and the marks do not leave the group without any member
+    assert(router.select_upstream("app", "1.2.3.4"));
+    assert(!router.connect_upstream("missing", "1.2.3.4", only_second_listens));
+
     std::cout << "  PASS JWT authorization and upstream round-robin selection\n";
 }
 

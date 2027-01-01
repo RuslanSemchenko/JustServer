@@ -577,6 +577,7 @@ H2TunnelOpen Worker::open_h2_proxy_tunnel(const HttpRequest& req, const Location
     target.prefix = location.proxy_pass_prefix;
     target.connect_timeout = std::chrono::milliseconds(location.proxy_connect_timeout_ms);
     target.read_timeout = std::chrono::milliseconds(location.proxy_read_timeout_ms);
+    ReverseProxy::apply_location_tls(target, location);
     HttpResponse error_response;
     std::optional<WsUpstream> upstream;
     std::chrono::steady_clock::time_point upstream_started;

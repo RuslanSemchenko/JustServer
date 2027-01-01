@@ -13,6 +13,7 @@ import http.server
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -121,7 +122,7 @@ def free_port():
 
 
 @contextlib.contextmanager
-def server(binary, work, locations, top=""):
+def server(binary, work, locations, top="", tls=False):
     port = free_port()
     www = os.path.join(work, "www")
     os.makedirs(www, exist_ok=True)
@@ -133,7 +134,7 @@ document_root = {www}
 worker_threads = 2
 rate_limit_rps = 100000
 rate_limit_burst = 100000
-tls_enabled = false
+tls_enabled = {"true" if tls else "false"}
 waf_enabled = false
 {top}
 host localhost {{
@@ -297,6 +298,49 @@ def websocket(binary, work, backend):
                 check(received == message, f"{len(message)} bytes go there and back")
 
 
+def h2_frame(kind, flags, stream, payload):
+    return len(payload).to_bytes(3, "big") + bytes([kind, flags]) + stream.to_bytes(4, "big") + payload
+
+
+def hpack_literal(name, value):
+    # Literal without indexing, new name, no Huffman; both shorter than 127
+    return b"\x00" + bytes([len(name)]) + name + bytes([len(value)]) + value
+
+
+def websocket_over_http2(binary, work):
+    print("websocket over HTTP/2 to an https backend")
+    cert, key = os.path.join(work, "cert.pem"), os.path.join(work, "key.pem")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=localhost", "-keyout", key, "-out", cert],
+                   check=True, capture_output=True)
+    # The backend only has to see how the proxy opens the connection
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(20)
+        locations = f"""location /ws {{
+    proxy_pass https://127.0.0.1:{listener.getsockname()[1]}
+    proxy_ssl_verify off
+}}"""
+        top = f"tls_cert = {cert}\ntls_key = {key}\nhttp2_websockets = true"
+        with server(binary, work, locations, top, tls=True) as port:
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            context.set_alpn_protocols(["h2"])
+            headers = b"".join(hpack_literal(name, value) for name, value in (
+                (b":method", b"CONNECT"), (b":protocol", b"websocket"), (b":scheme", b"https"),
+                (b":path", b"/ws"), (b":authority", b"localhost"),
+                (b"sec-websocket-version", b"13")))
+            with socket.create_connection(("127.0.0.1", port), timeout=20) as raw, \
+                    context.wrap_socket(raw, server_hostname="localhost") as client:
+                client.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + h2_frame(4, 0, 0, b"")
+                               + h2_frame(1, 4, 1, headers))
+                upstream, _ = listener.accept()
+                with upstream:
+                    upstream.settimeout(20)
+                    first = upstream.recv(1)
+                    check(first == b"\x16", f"the upstream connection starts TLS (got {first!r})")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -307,6 +351,7 @@ def main():
             forwarding(binary, work, first)
             failures(binary, work, first)
             balancing(binary, work, first, second)
+            websocket_over_http2(binary, work)
             websocket(binary, work, first)
     except Failure as failure:
         sys.exit(f"FAIL: {failure}")

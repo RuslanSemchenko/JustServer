@@ -323,6 +323,7 @@ def websocket_over_http2(binary, work):
         top = f"tls_cert = {cert}\ntls_key = {key}\nhttp2_websockets = true"
         with server(binary, work, locations, top, tls=True) as port:
             context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
             context.set_alpn_protocols(["h2"])
